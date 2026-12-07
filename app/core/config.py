@@ -1,0 +1,127 @@
+"""Central, typed configuration loaded from the environment.
+
+Every secret and tunable lives in ``.env`` (never committed). This module is the
+single source of truth — no other module should read ``os.environ`` directly.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Application settings, populated from environment variables / ``.env``."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # ── Claude API ────────────────────────────────────────────
+    anthropic_api_key: str = Field(
+        default="", description="Anthropic API key (required for live runs)"
+    )
+    anthropic_model: str = "claude-sonnet-4-20250514"
+    anthropic_fast_model: str = "claude-3-5-haiku-latest"
+    anthropic_timeout_seconds: float = Field(default=60.0, gt=0)
+
+    # ── Backend selection ─────────────────────────────────────
+    interview_backend: str = Field(default="local", pattern="^(local|n8n)$")
+
+    # ── n8n ───────────────────────────────────────────────────
+    n8n_base_url: str = ""
+    n8n_setup_webhook_path: str = "interview-setup"
+    n8n_turn_webhook_path: str = "interview-turn"
+    n8n_report_webhook_path: str = "interview-report"
+    n8n_timeout_seconds: float = Field(default=60.0, gt=0)
+
+    # ── Interview rules (enforced in code, not just prompts) ──
+    min_turns: int = Field(default=8, ge=1)
+    max_turns: int = Field(default=10, ge=1)
+    max_probes_per_competency: int = Field(default=3, ge=1)
+
+    # ── Storage / app ─────────────────────────────────────────
+    session_db_path: str = "data/interviews.sqlite"
+    app_title: str = "Adaptive Interview Simulator"
+    log_level: str = "INFO"
+
+    # ── Derived helpers ───────────────────────────────────────
+    @model_validator(mode="after")
+    def _check_turn_bounds(self) -> "Settings":
+        if self.min_turns > self.max_turns:
+            raise ValueError("MIN_TURNS cannot be greater than MAX_TURNS")
+        return self
+
+    @property
+    def anthropic_model_effective(self) -> str:
+        """Model to use for heavy calls, with an env-var-friendly fallback."""
+        return self.anthropic_model or self.anthropic_fast_model
+
+    @property
+    def has_claude_key(self) -> bool:
+        """True only when a real-looking key is configured."""
+        key = self.anthropic_api_key.strip()
+        return bool(key) and not key.startswith("sk-ant-xxx")
+
+    def require_claude_key(self) -> None:
+        """Raise a friendly error if the Claude key is missing/placeholder."""
+        if not self.has_claude_key:
+            raise RuntimeError(
+                "ANTHROPIC_API_KEY is missing or still the placeholder value. "
+                "Copy .env.example to .env and add a real key from "
+                "https://console.anthropic.com/."
+            )
+
+    @property
+    def session_db(self) -> Path:
+        path = Path(self.session_db_path)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def webhook_url(self, path: str) -> str:
+        """Build a full production webhook URL for an n8n Cloud instance."""
+        base = self.n8n_base_url.strip().rstrip("/")
+        if not base:
+            raise RuntimeError(
+                "N8N_BASE_URL is not configured. Set it in .env, "
+                "e.g. https://your-instance.app.n8n.cloud"
+            )
+        return f"{base}/webhook/{path.lstrip('/')}"
+
+    @property
+    def setup_webhook_url(self) -> str:
+        return self.webhook_url(self.n8n_setup_webhook_path)
+
+    @property
+    def turn_webhook_url(self) -> str:
+        return self.webhook_url(self.n8n_turn_webhook_path)
+
+    @property
+    def report_webhook_url(self) -> str:
+        return self.webhook_url(self.n8n_report_webhook_path)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a cached ``Settings`` instance."""
+    return Settings()
+
+
+if __name__ == "__main__":  # tiny self-check: python -m app.core.config
+    s = get_settings()
+    print(f"model        : {s.anthropic_model_effective}")
+    print(f"claude key   : {'set' if s.has_claude_key else 'MISSING'}")
+    print(f"backend      : {s.interview_backend}")
+    print(f"n8n base     : {s.n8n_base_url or 'MISSING'}")
+    print(f"turns        : min={s.min_turns} max={s.max_turns}")
+    print(f"session db   : {s.session_db}")
