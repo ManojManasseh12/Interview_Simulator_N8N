@@ -125,7 +125,9 @@ def render_report_pdf(
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 8, _safe("Summary"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", "", 10)
-    pdf.multi_cell(0, 6, _safe(report.summary))
+    pdf.multi_cell(
+        0, 6, _safe(report.summary), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+    )
     pdf.ln(3)
 
     for title, items in (("Strengths", report.strengths), ("Gaps", report.gaps)):
@@ -133,7 +135,9 @@ def render_report_pdf(
         pdf.cell(0, 8, _safe(title), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 10)
         for item in items or ["—"]:
-            pdf.multi_cell(0, 6, _safe(f"- {item}"))
+            pdf.multi_cell(
+                0, 6, _safe(f"- {item}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+            )
         pdf.ln(2)
 
     # Turn-by-turn evidence
@@ -152,12 +156,24 @@ def render_report_pdf(
                     f"score {entry.score}/5 · decision {entry.decision}"
                     + (" · OFF-TOPIC" if entry.off_topic else "")
                 ),
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
             )
             pdf.set_font("Helvetica", "", 9)
-            pdf.multi_cell(0, 5, _safe(f"Q: {entry.question}"))
-            pdf.multi_cell(0, 5, _safe(f"A: {entry.answer}"))
+            pdf.multi_cell(
+                0, 5, _safe(f"Q: {entry.question}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+            )
+            pdf.multi_cell(
+                0, 5, _safe(f"A: {entry.answer}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+            )
             pdf.set_font("Helvetica", "I", 9)
-            pdf.multi_cell(0, 5, _safe(f"Why this follow-up: {entry.why_note}"))
+            pdf.multi_cell(
+                0,
+                5,
+                _safe(f"Why this follow-up: {entry.why_note}"),
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
             pdf.ln(3)
 
     output = pdf.output()

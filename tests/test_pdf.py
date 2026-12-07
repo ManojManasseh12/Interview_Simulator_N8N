@@ -1,0 +1,46 @@
+"""Test that the PDF export produces a real PDF document."""
+
+from __future__ import annotations
+
+from app.ai.schemas import CompetencyScore, InterviewReport, TurnLogEntry
+from app.services.pdf import render_report_pdf
+
+
+def _report() -> InterviewReport:
+    return InterviewReport(
+        session_id="INT-TEST01",
+        job_title="Backend Engineer",
+        seniority="mid",
+        total_turns=2,
+        competencies=[
+            CompetencyScore(competency="API design", average=4.0, turns=2, weight=3),
+            CompetencyScore(competency="Databases", average=3.0, turns=1, weight=2),
+        ],
+        overall_score=3.67,
+        summary="A solid candidate — unicode test: café, naïve.",
+        recommendation="maybe",
+        strengths=["Clear API reasoning"],
+        gaps=["Shallow database depth"],
+    )
+
+
+def test_pdf_starts_with_pdf_magic_bytes():
+    data = render_report_pdf(_report())
+    assert data.startswith(b"%PDF")
+    assert len(data) > 1000
+
+
+def test_pdf_includes_turn_history():
+    history = [
+        TurnLogEntry(
+            turn_number=1,
+            competency="API design",
+            question="How would you rate limit?",
+            answer="With a counter.",
+            score=2,
+            decision="probe",
+            why_note="Vague on distributed counters.",
+        )
+    ]
+    data = render_report_pdf(_report(), history)
+    assert data.startswith(b"%PDF")

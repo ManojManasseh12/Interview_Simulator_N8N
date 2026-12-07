@@ -1,0 +1,62 @@
+"""Shared pytest fixtures and path setup."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.ai.schemas import (  # noqa: E402
+    Competency,
+    InterviewState,
+    SessionSetup,
+    TurnLogEntry,
+)
+from app.core.config import Settings  # noqa: E402
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(min_turns=8, max_turns=10, max_probes_per_competency=3)
+
+
+@pytest.fixture
+def session() -> SessionSetup:
+    return SessionSetup(
+        session_id="INT-TEST01",
+        job_title="Backend Engineer",
+        job_description="A test job description.",
+        seniority="mid",
+        competencies=[
+            Competency(name="API design", weight=3),
+            Competency(name="Databases", weight=2),
+            Competency(name="Debugging", weight=2),
+            Competency(name="Communication", weight=1),
+        ],
+        first_question="How would you design a rate limiter?",
+    )
+
+
+@pytest.fixture
+def state(session: SessionSetup) -> InterviewState:
+    return InterviewState(session=session, current_question=session.first_question)
+
+
+def make_entry(
+    turn_number: int,
+    competency: str,
+    score: int,
+    decision: str = "probe",
+) -> TurnLogEntry:
+    return TurnLogEntry(
+        turn_number=turn_number,
+        competency=competency,
+        question=f"Question {turn_number}?",
+        answer=f"Answer {turn_number}.",
+        score=score,
+        decision=decision,
+        why_note="Because of the last answer.",
+    )
