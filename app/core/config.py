@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     n8n_setup_webhook_path: str = "interview-setup"
     n8n_turn_webhook_path: str = "interview-turn"
     n8n_report_webhook_path: str = "interview-report"
+    n8n_session_webhook_path: str = "interview-session"
     n8n_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Interview rules (enforced in code, not just prompts) ──
@@ -109,6 +110,10 @@ class Settings(BaseSettings):
     @property
     def report_webhook_url(self) -> str:
         return self.webhook_url(self.n8n_report_webhook_path)
+
+    @property
+    def session_webhook_url(self) -> str:
+        return self.webhook_url(self.n8n_session_webhook_path)
 
 
 @lru_cache(maxsize=1)

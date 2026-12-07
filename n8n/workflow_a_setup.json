@@ -1,0 +1,354 @@
+{
+  "name": "Adaptive Interview — Setup (Workflow A)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Adaptive Interview — New Role",
+        "formDescription": "Submit a job description and seniority level. The AI will build a live adaptive interview for this role.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Job title",
+              "fieldType": "text",
+              "requiredField": true,
+              "placeholder": "Senior Backend Engineer"
+            },
+            {
+              "fieldLabel": "Job description",
+              "fieldType": "textarea",
+              "requiredField": true,
+              "placeholder": "Paste the full job description…"
+            },
+            {
+              "fieldLabel": "Seniority",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "junior"
+                  },
+                  {
+                    "option": "mid"
+                  },
+                  {
+                    "option": "senior"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Candidate name",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "Optional"
+            }
+          ]
+        },
+        "options": {
+          "path": "interview-setup",
+          "respondWhen": "Workflow Finishes"
+        }
+      },
+      "id": "e8f863de-fb96-4a78-91e8-6730c3313cfb",
+      "name": "On form submission",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "73eea09d-eca7-46a8-84c3-ccf08a5fb93f"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $json;\nconst jobTitle = src['Job title'] || src.job_title || 'Untitled role';\nconst jobDescription = src['Job description'] || src.job_description || '';\nconst seniority = String(src['Seniority'] || src.seniority || 'mid').toLowerCase();\nconst candidateName = src['Candidate name'] || src.candidate_name || '';\nconst sessionId = 'INT-' + Math.random().toString(36).slice(2, 8).toUpperCase();\n\nconst system = `You are an expert technical recruiter and hiring manager.\n\nRead the job description and seniority level below, then decide which 4-6\ncompetencies an interview for this role must assess, and write one strong\nopening question.\n\nJOB TITLE: ${jobTitle}\nSENIORITY: ${seniority}\n\nJOB DESCRIPTION:\n\"\"\"\n${jobDescription}\n\"\"\"\n\nRULES\n- Return between 4 and 6 competencies. Each name is a short noun phrase (2-5 words).\n- Assign each competency a weight from 1 (nice to have) to 5 (critical).\n- Write exactly one open-ended opening question for this role and seniority.\n- Return ONLY valid JSON: {\"competencies\":[{\"name\":\"API design\",\"weight\":3}],\"first_question\":\"...\"}`;\n\nconst anthropicBody = {\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 1500,\n  temperature: 0.4,\n  system,\n  messages: [{ role: 'user', content: 'Return the setup JSON now.' }],\n};\n\nreturn [{\n  json: {\n    session_id: sessionId,\n    job_title: jobTitle,\n    job_description: jobDescription,\n    seniority,\n    candidate_name: candidateName,\n    anthropic_body: anthropicBody,\n  },\n}];"
+      },
+      "id": "f3b4638d-ce22-49c1-b55d-1228eec2bb80",
+      "name": "Build setup request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.anthropic_body) }}",
+        "options": {}
+      },
+      "id": "44541192-8d5b-463d-8509-69b2a1a12137",
+      "name": "Claude: extract competencies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "Create an 'HTTP Header Auth' credential with header name 'x-api-key' and your Anthropic API key as the value, then select it here."
+    },
+    {
+      "parameters": {
+        "jsCode": "let raw = ($json.content && $json.content[0] && $json.content[0].text) || '';\nraw = String(raw).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();\n\nlet data;\ntry {\n  data = JSON.parse(raw);\n} catch (e) {\n  const start = raw.indexOf('{');\n  const end = raw.lastIndexOf('}');\n  if (start >= 0 && end > start) {\n    data = JSON.parse(raw.slice(start, end + 1));\n  } else {\n    throw new Error('Claude did not return JSON: ' + raw.slice(0, 200));\n  }\n}\n\nconst prev = $('Build setup request').first().json;\nreturn [{\n  json: {\n    session_id: prev.session_id,\n    job_title: prev.job_title,\n    job_description: prev.job_description,\n    seniority: prev.seniority,\n    candidate_name: prev.candidate_name || '',\n    competencies: JSON.stringify(data.competencies || []),\n    first_question: data.first_question || 'Tell me about your experience relevant to this role.',\n    status: 'ready',\n    created_at: new Date().toISOString(),\n  },\n}];"
+      },
+      "id": "b6834ecb-5106-41da-a9ee-f72c806ae12a",
+      "name": "Parse setup response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "sessions",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "session_id": "={{ $json.session_id }}",
+            "job_title": "={{ $json.job_title }}",
+            "job_description": "={{ $json.job_description }}",
+            "seniority": "={{ $json.seniority }}",
+            "candidate_name": "={{ $json.candidate_name }}",
+            "competencies": "={{ $json.competencies }}",
+            "first_question": "={{ $json.first_question }}",
+            "status": "={{ $json.status }}",
+            "created_at": "={{ $json.created_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "4b207c69-3215-4f52-84a9-d0d32257fe5f",
+      "name": "Append session",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "Create a Google Sheet with a 'sessions' tab and columns: session_id, job_title, job_description, seniority, candidate_name, competencies, first_question, status, created_at. Select it here."
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "Interview created",
+        "completionMessage": "=Send this link to the candidate:\n\nhttp://localhost:8501/?session={{ $('Parse setup response').first().json.session_id }}",
+        "options": {}
+      },
+      "id": "436aa66c-a78c-487d-baaf-fadc463cb13d",
+      "name": "Interview ready",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "interview-session",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "73c3bb06-766a-4cdd-8864-620a8f5a03e8",
+      "name": "GET interview-session",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "71c284c5-538c-4754-ac8d-ff0b8b7419de"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "sessions",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "session_id",
+              "lookupValue": "={{ $json.query.session_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1571a3fe-09e8-488b-aa46-c6e7a78d1c6e",
+      "name": "Read session by id",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Filters the 'sessions' tab by session_id."
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nlet competencies = row.competencies || [];\nif (typeof competencies === 'string') {\n  try { competencies = JSON.parse(competencies); } catch (e) { competencies = []; }\n}\nreturn [{\n  json: {\n    session_id: row.session_id,\n    job_title: row.job_title,\n    job_description: row.job_description || '',\n    seniority: row.seniority || 'mid',\n    competencies,\n    first_question: row.first_question,\n    status: row.status || 'ready',\n  },\n}];"
+      },
+      "id": "7cc1d747-babe-4fa5-a0d9-66624e53a413",
+      "name": "Shape session",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "66b24582-0646-4be6-ba56-d17f16388913",
+      "name": "Respond: session",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Build setup request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build setup request": {
+      "main": [
+        [
+          {
+            "node": "Claude: extract competencies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude: extract competencies": {
+      "main": [
+        [
+          {
+            "node": "Parse setup response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse setup response": {
+      "main": [
+        [
+          {
+            "node": "Append session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append session": {
+      "main": [
+        [
+          {
+            "node": "Interview ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET interview-session": {
+      "main": [
+        [
+          {
+            "node": "Read session by id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read session by id": {
+      "main": [
+        [
+          {
+            "node": "Shape session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape session": {
+      "main": [
+        [
+          {
+            "node": "Respond: session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
