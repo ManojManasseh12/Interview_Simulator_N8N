@@ -283,10 +283,10 @@ def main() -> None:
     st.title(f"🎤 {settings.app_title}")
     st.caption('"An interview that actually reacts to what you just said."')
 
-    if not settings.has_claude_key:
+    if not settings.has_llm_key:
         st.error(
-            "ANTHROPIC_API_KEY is missing. Copy `.env.example` to `.env` and add a "
-            "real key from https://console.anthropic.com/."
+            "No LLM provider API key is configured. Copy `.env.example` to `.env` "
+            "and add at least one provider key."
         )
         st.stop()
 

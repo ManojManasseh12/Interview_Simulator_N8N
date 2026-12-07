@@ -16,7 +16,7 @@ import uuid
 
 from pydantic import ValidationError
 
-from app.ai.llm import ClaudeClient, LLMError
+from app.ai.llm import LLMClient, LLMError
 from app.ai.prompts import render_setup_prompt, render_turn_prompt
 from app.ai.rules import apply_rules
 from app.ai.schemas import (
@@ -49,11 +49,11 @@ class InterviewEngine:
 
     def __init__(
         self,
-        client: ClaudeClient | None = None,
+        client: LLMClient | None = None,
         settings: Settings | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.client = client or ClaudeClient(self.settings)
+        self.client = client or LLMClient(self.settings)
 
     # ── session setup (Workflow A equivalent) ─────────────────
     def create_session(

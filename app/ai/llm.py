@@ -1,7 +1,7 @@
-"""Thin, resilient wrapper around the Anthropic Claude API.
+"""Thin, resilient wrapper around supported LLM providers.
 
 Responsibilities:
-  * one place that knows how to call Claude (model, timeout, retries)
+  * one place that knows provider transports, models, and fallback order
   * strict JSON extraction (models sometimes wrap JSON in prose or fences)
   * a single automatic "repair" retry when JSON is invalid
 
@@ -14,25 +14,31 @@ import json
 import logging
 import time
 from typing import Any, Sequence
+from urllib.parse import quote
 
 import anthropic
+import requests
 
 from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-# Errors worth retrying (transient network / rate limit / server side).
 _RETRYABLE = (
     anthropic.APIConnectionError,
     anthropic.RateLimitError,
     anthropic.InternalServerError,
 )
+_OPENAI_COMPATIBLE = {
+    "groq": "https://api.groq.com/openai/v1/chat/completions",
+    "mistral": "https://api.mistral.ai/v1/chat/completions",
+    "nvidia": "https://integrate.api.nvidia.com/v1/chat/completions",
+}
 
 Message = dict[str, str]
 
 
 class LLMError(RuntimeError):
-    """Raised when Claude cannot be reached or returns unusable output."""
+    """Raised when providers cannot be reached or return unusable output."""
 
 
 def extract_json(raw: str) -> dict[str, Any]:
@@ -97,8 +103,8 @@ def extract_json(raw: str) -> dict[str, Any]:
     raise LLMError(f"Could not extract a JSON object from model output: {raw[:200]!r}")
 
 
-class ClaudeClient:
-    """A minimal Claude client with retries and JSON repair."""
+class LLMClient:
+    """Provider-fallback client with strict JSON parsing and repair."""
 
     def __init__(
         self,
@@ -108,19 +114,55 @@ class ClaudeClient:
         backoff_seconds: float = 1.5,
     ) -> None:
         self.settings = settings or get_settings()
-        self.settings.require_claude_key()
-        self.model = self.settings.anthropic_model_effective
-        self.fast_model = self.settings.anthropic_fast_model or self.model
+        self.settings.require_llm_key()
+        self.providers = self.settings.configured_llm_providers
         self.max_attempts = max_attempts
         self.backoff_seconds = backoff_seconds
-        self._client = client or anthropic.Anthropic(
-            api_key=self.settings.anthropic_api_key,
-            timeout=float(self.settings.anthropic_timeout_seconds),
-            max_retries=0,  # we do our own retry loop for clearer logging
-        )
+        self._client = client
+        if "anthropic" in self.providers and self._client is None:
+            self._client = anthropic.Anthropic(
+                api_key=self.settings.anthropic_api_key,
+                timeout=float(self.settings.llm_timeout_seconds),
+                max_retries=0,
+            )
 
     # ── low-level transport ───────────────────────────────────
     def _create(
+        self,
+        *,
+        model: str | None,
+        system: str,
+        messages: Sequence[Message],
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        failures: list[str] = []
+        for provider in self.providers:
+            try:
+                if provider == "anthropic":
+                    return self._create_anthropic(
+                        model=model or self.settings.anthropic_model_effective,
+                        system=system,
+                        messages=messages,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                    )
+                return self._create_http(
+                    provider=provider,
+                    system=system,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
+            except LLMError as exc:
+                failures.append(f"{provider}: {exc}")
+                logger.warning(
+                    "LLM provider %s failed; trying the next configured provider",
+                    provider,
+                )
+        raise LLMError("All configured LLM providers failed (" + "; ".join(failures) + ")")
+
+    def _create_anthropic(
         self,
         *,
         model: str,
@@ -129,6 +171,8 @@ class ClaudeClient:
         max_tokens: int,
         temperature: float,
     ) -> str:
+        if self._client is None:
+            raise LLMError("Anthropic provider is configured but its client is unavailable")
         last_error: Exception | None = None
         for attempt in range(1, self.max_attempts + 1):
             try:
@@ -148,17 +192,83 @@ class ClaudeClient:
                     break
                 delay = self.backoff_seconds * (2 ** (attempt - 1))
                 logger.warning(
-                    "Claude call failed (attempt %d/%d): %s — retrying in %.1fs",
+                    "Anthropic call failed (attempt %d/%d); retrying in %.1fs",
                     attempt,
                     self.max_attempts,
-                    exc,
                     delay,
                 )
                 time.sleep(delay)
-            except anthropic.APIStatusError as exc:  # non-retryable 4xx
-                raise LLMError(f"Claude API rejected the request: {exc}") from exc
+            except anthropic.APIStatusError as exc:
+                raise LLMError(f"API returned HTTP {exc.status_code}") from exc
+        error_type = type(last_error).__name__ if last_error else "unknown error"
+        raise LLMError(
+            f"request failed after {self.max_attempts} attempts ({error_type})"
+        )
 
-        raise LLMError(f"Claude call failed after {self.max_attempts} attempts: {last_error}")
+    def _create_http(
+        self,
+        *,
+        provider: str,
+        system: str,
+        messages: Sequence[Message],
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        api_key = getattr(self.settings, f"{provider}_api_key")
+        model = getattr(self.settings, f"{provider}_model")
+        if provider == "gemini":
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{quote(model, safe='')}:generateContent"
+            )
+            headers = {"x-goog-api-key": api_key}
+            contents = [
+                {
+                    "role": "model" if message["role"] == "assistant" else "user",
+                    "parts": [{"text": message["content"]}],
+                }
+                for message in messages
+            ]
+            payload = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": contents,
+                "generationConfig": {
+                    "maxOutputTokens": max_tokens,
+                    "temperature": temperature,
+                },
+            }
+        else:
+            url = _OPENAI_COMPATIBLE[provider]
+            headers = {"Authorization": f"Bearer {api_key}"}
+            payload = {
+                "model": model,
+                "messages": [{"role": "system", "content": system}, *messages],
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=float(self.settings.llm_timeout_seconds),
+            )
+        except requests.RequestException as exc:
+            raise LLMError(f"request failed ({type(exc).__name__})") from exc
+        if not response.ok:
+            raise LLMError(f"API returned HTTP {response.status_code}")
+        try:
+            data = response.json()
+            if provider == "gemini":
+                parts = data["candidates"][0]["content"]["parts"]
+                text = "".join(part.get("text", "") for part in parts)
+            else:
+                text = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise LLMError("API returned an unexpected response format") from exc
+        if not isinstance(text, str) or not text.strip():
+            raise LLMError("API returned an empty response")
+        return text.strip()
 
     # ── public helpers ────────────────────────────────────────
     def text(
@@ -172,7 +282,11 @@ class ClaudeClient:
     ) -> str:
         """Return a plain-text completion."""
         return self._create(
-            model=self.fast_model if fast else self.model,
+            model=(
+                self.settings.anthropic_fast_model
+                if fast
+                else self.settings.anthropic_model_effective
+            ),
             system=system,
             messages=messages,
             max_tokens=max_tokens,
@@ -189,7 +303,11 @@ class ClaudeClient:
         fast: bool = False,
     ) -> dict[str, Any]:
         """Return a parsed JSON object, repairing once if the first reply is invalid."""
-        model = self.fast_model if fast else self.model
+        model = (
+            self.settings.anthropic_fast_model
+            if fast
+            else self.settings.anthropic_model_effective
+        )
         raw = self._create(
             model=model,
             system=system,
@@ -200,7 +318,7 @@ class ClaudeClient:
         try:
             return extract_json(raw)
         except LLMError as first_error:
-            logger.warning("Invalid JSON from Claude, attempting one repair: %s", first_error)
+            logger.warning("Invalid JSON from LLM, attempting one repair: %s", first_error)
             repair_messages = list(messages) + [
                 {"role": "assistant", "content": raw},
                 {
@@ -222,7 +340,7 @@ class ClaudeClient:
                 return extract_json(repaired)
             except LLMError as second_error:
                 raise LLMError(
-                    f"Claude did not return valid JSON after one repair attempt: {second_error}"
+                    f"LLM did not return valid JSON after one repair attempt: {second_error}"
                 ) from second_error
 
     def ping(self) -> str:
@@ -236,8 +354,11 @@ class ClaudeClient:
         )
 
 
+ClaudeClient = LLMClient
+
+
 if __name__ == "__main__":  # smoke test: python -m app.ai.llm
     logging.basicConfig(level=logging.INFO)
-    client = ClaudeClient()
-    print(f"model: {client.model}")
+    client = LLMClient()
+    print(f"providers: {', '.join(client.providers)}")
     print(f"ping -> {client.ping()!r}")

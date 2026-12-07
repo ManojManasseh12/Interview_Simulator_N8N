@@ -7,7 +7,7 @@ Most interview tools generate a fixed list of questions up front. This one runs 
 real answer, and decides the next question based on that answer — probing weak
 areas, advancing past strong ones, and escalating difficulty as appropriate.
 
-Built with **n8n (Cloud) · Claude API · Streamlit · python-dotenv**.
+Built with **n8n (Cloud) · multi-provider LLM support · Streamlit · python-dotenv**.
 
 ---
 
@@ -42,7 +42,7 @@ the interviewer scores it 1 and **redirects gracefully**.
 | Graceful **off-topic redirect** | `off_topic` flag → forced `redirect` + score 1 |
 | Final **scored report by competency** | `app/ai/report.py` |
 | **Downloadable PDF** | `app/services/pdf.py` (fpdf2) |
-| Stack: n8n · Claude API · Streamlit · python-dotenv | `requirements.txt`, `.env.example`, `app/core/config.py` |
+| Stack: n8n · LLM providers · Streamlit · python-dotenv | `requirements.txt`, `.env.example`, `app/core/config.py` |
 
 ---
 
@@ -65,9 +65,12 @@ n8n Form ──► Workflow A (setup)          Streamlit  (?session=INT-XXXXXX)
 Two modes, one codebase:
 
 - **`INTERVIEW_BACKEND=local`** — Streamlit drives the Python engine directly and
-  stores nothing external. Best for development, tests, and offline demos.
+  stores nothing external. Best for development, tests, and local demos.
 - **`INTERVIEW_BACKEND=n8n`** — Streamlit calls your n8n Cloud webhooks; n8n calls
   Claude and persists sessions/turns in Google Sheets.
+- **Local LLM fallback** — the Python engine tries configured providers in
+  `LLM_PROVIDER_ORDER` (Groq, Gemini, Mistral, NVIDIA, and optionally Anthropic
+  by default), moving to the next provider when a call fails.
 
 The Python engine stays the reference implementation, so the logic is testable
 without n8n.
@@ -84,11 +87,12 @@ python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-cp .env.example .env               # add ANTHROPIC_API_KEY (+ n8n settings)
+cp .env.example .env               # add one or more local LLM provider keys
 ```
 
-You need an **Anthropic API key with credit**:
-<https://console.anthropic.com/>.
+For local mode, add at least one key for Groq, Gemini, Mistral, NVIDIA, or
+Anthropic to `.env`. The local engine tries configured providers in
+`LLM_PROVIDER_ORDER`; `.env.example` lists the provider models and defaults.
 
 ### Run locally (no n8n)
 

@@ -25,13 +25,22 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    # ── Claude API ────────────────────────────────────────────
+    # ── LLM providers ─────────────────────────────────────────
     anthropic_api_key: str = Field(
-        default="", description="Anthropic API key (required for live runs)"
+        default="", description="Optional Anthropic API key"
     )
     anthropic_model: str = "claude-sonnet-4-20250514"
     anthropic_fast_model: str = "claude-3-5-haiku-latest"
-    anthropic_timeout_seconds: float = Field(default=60.0, gt=0)
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-flash-latest"
+    mistral_api_key: str = ""
+    mistral_model: str = "mistral-small-latest"
+    nvidia_api_key: str = ""
+    nvidia_model: str = "openai/gpt-oss-20b"
+    llm_provider_order: str = "groq,gemini,mistral,nvidia,anthropic"
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Backend selection ─────────────────────────────────────
     interview_backend: str = Field(default="local", pattern="^(local|n8n)$")
@@ -72,13 +81,42 @@ class Settings(BaseSettings):
         key = self.anthropic_api_key.strip()
         return bool(key) and not key.startswith("sk-ant-xxx")
 
-    def require_claude_key(self) -> None:
-        """Raise a friendly error if the Claude key is missing/placeholder."""
-        if not self.has_claude_key:
+    @property
+    def configured_llm_providers(self) -> tuple[str, ...]:
+        """Return configured providers in the requested fallback order."""
+        api_keys = {
+            "groq": bool(self.groq_api_key.strip()),
+            "gemini": bool(self.gemini_api_key.strip()),
+            "mistral": bool(self.mistral_api_key.strip()),
+            "nvidia": bool(self.nvidia_api_key.strip()),
+            "anthropic": self.has_claude_key,
+        }
+        order = tuple(
+            provider.strip().lower()
+            for provider in self.llm_provider_order.split(",")
+            if provider.strip()
+        )
+        unknown = set(order) - api_keys.keys()
+        if unknown:
+            raise ValueError(f"Unsupported LLM provider(s): {', '.join(sorted(unknown))}")
+        return tuple(
+            provider
+            for provider in dict.fromkeys(order)
+            if api_keys[provider]
+        )
+
+    @property
+    def has_llm_key(self) -> bool:
+        """True when at least one supported provider has a configured key."""
+        return bool(self.configured_llm_providers)
+
+    def require_llm_key(self) -> None:
+        """Raise a friendly error if no supported provider key is configured."""
+        if not self.has_llm_key:
             raise RuntimeError(
-                "ANTHROPIC_API_KEY is missing or still the placeholder value. "
-                "Copy .env.example to .env and add a real key from "
-                "https://console.anthropic.com/."
+                "No LLM provider API key is configured. Copy .env.example to .env "
+                "and add at least one provider key (GROQ_API_KEY, GEMINI_API_KEY, "
+                "MISTRAL_API_KEY, NVIDIA_API_KEY, or ANTHROPIC_API_KEY)."
             )
 
     @property
@@ -124,8 +162,7 @@ def get_settings() -> Settings:
 
 if __name__ == "__main__":  # tiny self-check: python -m app.core.config
     s = get_settings()
-    print(f"model        : {s.anthropic_model_effective}")
-    print(f"claude key   : {'set' if s.has_claude_key else 'MISSING'}")
+    print(f"providers    : {', '.join(s.configured_llm_providers) or 'MISSING'}")
     print(f"backend      : {s.interview_backend}")
     print(f"n8n base     : {s.n8n_base_url or 'MISSING'}")
     print(f"turns        : min={s.min_turns} max={s.max_turns}")

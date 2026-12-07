@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from app.ai.llm import ClaudeClient, LLMError
+from app.ai.llm import LLMClient, LLMError
 from app.ai.prompts import render_report_prompt
 from app.ai.schemas import (
     CompetencyScore,
@@ -96,7 +96,7 @@ def _heuristic_summary(scores: list[CompetencyScore], overall: float) -> tuple[s
 
 def build_report(
     state: InterviewState,
-    client: ClaudeClient | None = None,
+    client: LLMClient | None = None,
     settings: Settings | None = None,
 ) -> InterviewReport:
     """Build the final scored report for a completed interview."""
@@ -114,7 +114,7 @@ def build_report(
     recommendation = recommendation_from_score(overall)
 
     try:
-        client = client or ClaudeClient(settings)
+        client = client or LLMClient(settings)
         prompt = render_report_prompt(
             job_title=state.session.job_title,
             seniority=getattr(state.session.seniority, "value", str(state.session.seniority)),
