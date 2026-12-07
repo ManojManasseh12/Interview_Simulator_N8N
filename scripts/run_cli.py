@@ -24,8 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai.interviewer import InterviewEngine, InterviewError  # noqa: E402
 from app.ai.report import ReportError, build_report, render_report_markdown  # noqa: E402
-from app.ai.schemas import InterviewState  # noqa: E402
+from app.ai.schemas import InterviewReport, InterviewState  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
+from app.services.pdf import render_report_pdf  # noqa: E402
 
 
 def _load_answers(path: str | None) -> list[str]:
@@ -39,7 +40,7 @@ def _load_answers(path: str | None) -> list[str]:
     return [str(a) for a in payload]
 
 
-def _print_report(state: InterviewState, engine: InterviewEngine) -> None:
+def _print_report(state: InterviewState, engine: InterviewEngine) -> InterviewReport | None:
     print("\n" + "=" * 64)
     print("INTERVIEW COMPLETE")
     print("=" * 64)
@@ -47,8 +48,9 @@ def _print_report(state: InterviewState, engine: InterviewEngine) -> None:
         report = build_report(state, client=engine.client, settings=engine.settings)
     except ReportError as exc:
         print(f"Could not build report: {exc}", file=sys.stderr)
-        return
+        return None
     print(render_report_markdown(report))
+    return report
 
 
 def main() -> int:
@@ -59,6 +61,7 @@ def main() -> int:
     parser.add_argument("--seniority", default="mid", choices=["junior", "mid", "senior"])
     parser.add_argument("--scripted", default="", help="JSON file with pre-written answers")
     parser.add_argument("--max-turns", type=int, default=0, help="Override MAX_TURNS")
+    parser.add_argument("--pdf", default="", help="Write the PDF report to this path")
     args = parser.parse_args()
 
     job_description = args.jd
@@ -119,7 +122,12 @@ def main() -> int:
         return 1
 
     if state.answers_given:
-        _print_report(state, engine)
+        report = _print_report(state, engine)
+        if report is not None and args.pdf:
+            output = Path(args.pdf)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(render_report_pdf(report, state.history))
+            print(f"\nPDF written to {output}")
     return 0
 
 

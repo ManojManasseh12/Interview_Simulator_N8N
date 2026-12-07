@@ -12,6 +12,7 @@ from app.ai.interviewer import InterviewEngine, InterviewError
 from app.ai.report import ReportError, build_report
 from app.ai.schemas import InterviewReport, InterviewState
 from app.core.config import Settings, get_settings
+from app.services.pdf import render_report_pdf
 
 EXAMPLE_JD = """Senior Backend Engineer — Payments Platform
 
@@ -82,7 +83,7 @@ def _render_history(state: InterviewState) -> None:
                 st.warning("Off-topic answer — the interviewer redirected gracefully.")
 
 
-def _render_report(report: InterviewReport) -> None:
+def _render_report(report: InterviewReport, history) -> None:
     st.divider()
     st.markdown("### Final report")
     col_a, col_b, col_c = st.columns(3)
@@ -120,6 +121,13 @@ def _render_report(report: InterviewReport) -> None:
     st.caption(
         "Decision support only — this report should not be used as an automated "
         "hiring decision."
+    )
+    st.download_button(
+        "⬇️ Download PDF report",
+        data=render_report_pdf(report, history),
+        file_name=f"{report.session_id}_interview_report.pdf",
+        mime="application/pdf",
+        type="primary",
     )
 
 
@@ -172,7 +180,7 @@ def _render_interview(state: InterviewState, settings: Settings) -> None:
             if report is not None:
                 st.session_state["interview_report"] = report
         if report is not None:
-            _render_report(report)
+            _render_report(report, state.history)
 
 
 def main() -> None:
