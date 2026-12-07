@@ -6,12 +6,15 @@ The n8n webhook path is layered on in the n8n commits without changing this UI.
 
 from __future__ import annotations
 
+import json
+
 import streamlit as st
 
 from app.ai.interviewer import InterviewEngine, InterviewError
 from app.ai.report import ReportError, build_report
-from app.ai.schemas import InterviewReport, InterviewState
+from app.ai.schemas import InterviewReport, InterviewState, SessionSetup, TurnLogEntry
 from app.core.config import Settings, get_settings
+from app.services.n8n_client import N8NClient, N8NError
 from app.services.pdf import render_report_pdf
 
 EXAMPLE_JD = """Senior Backend Engineer — Payments Platform
@@ -27,6 +30,67 @@ distributed systems, clear communication.
 @st.cache_resource
 def get_engine() -> InterviewEngine:
     return InterviewEngine()
+
+
+@st.cache_resource
+def get_n8n() -> N8NClient:
+    return N8NClient()
+
+
+def _session_from_n8n(data: dict) -> SessionSetup:
+    competencies = data.get("competencies") or []
+    if isinstance(competencies, str):
+        competencies = json.loads(competencies)
+    return SessionSetup(
+        session_id=str(data.get("session_id", "")),
+        job_title=str(data.get("job_title", "Untitled role")),
+        job_description=str(data.get("job_description", "")),
+        seniority=data.get("seniority", "mid"),
+        competencies=competencies,
+        first_question=str(data.get("first_question", "Tell me about yourself.")),
+        status=str(data.get("status", "ready")),
+    )
+
+
+def _load_n8n_session(session_id: str) -> None:
+    with st.spinner("Fetching session from n8n…"):
+        try:
+            data = get_n8n().get_session(session_id)
+            session = _session_from_n8n(data)
+        except Exception as exc:  # noqa: BLE001 - show a friendly UI error
+            st.error(f"Could not load session {session_id!r}: {exc}")
+            return
+    st.session_state["interview_state"] = InterviewState(
+        session=session, current_question=session.first_question
+    )
+    st.session_state.pop("interview_report", None)
+    st.session_state.pop("interview_boot_checked", None)
+    st.rerun()
+
+
+def _apply_n8n_turn(state: InterviewState, data: dict, answer: str) -> InterviewState:
+    entry = TurnLogEntry(
+        turn_number=int(data.get("turn_number", state.turn_number)),
+        competency=str(data.get("competency") or state.current_competency or "General"),
+        question=state.current_question,
+        answer=answer,
+        score=int(data.get("score", 1)),
+        decision=str(data.get("decision", "probe")),
+        off_topic=bool(data.get("off_topic", False)),
+        why_note=str(data.get("why_note", "")),
+        strengths=str(data.get("strengths", "")),
+        gaps=str(data.get("gaps", "")),
+    )
+    state.history.append(entry)
+    state.completed = bool(data.get("interview_complete", False))
+    if not state.completed:
+        state.current_question = str(data.get("next_question", "")).strip()
+        if entry.decision == "advance":
+            untouched = state.untouched_competencies()
+            state.current_competency = untouched[0] if untouched else ""
+        else:
+            state.current_competency = entry.competency
+    return state
 
 
 def _reset_interview() -> None:
@@ -64,6 +128,25 @@ def _render_setup(settings: Settings) -> None:
         st.session_state["interview_state"] = state
         st.session_state.pop("interview_report", None)
         st.rerun()
+
+
+def _render_n8n_loader(settings: Settings) -> None:
+    st.markdown("### Load an interview")
+    st.caption(
+        "In n8n mode the hiring manager creates the session through the n8n Form "
+        "Trigger, then shares the generated link."
+    )
+    query_id = str(st.query_params.get("session", "")).strip()
+    if query_id and not st.session_state.get("interview_boot_checked"):
+        st.session_state["interview_boot_checked"] = True
+        _load_n8n_session(query_id)
+
+    session_id = st.text_input("Session ID", value=query_id, placeholder="INT-AB12CD")
+    if st.button("Load interview", type="primary"):
+        if not session_id.strip():
+            st.warning("Enter the session ID from the n8n form.")
+            return
+        _load_n8n_session(session_id.strip())
 
 
 def _render_history(state: InterviewState) -> None:
@@ -158,8 +241,19 @@ def _render_interview(state: InterviewState, settings: Settings) -> None:
         if answer:
             with st.spinner("Evaluating your answer…"):
                 try:
-                    state = get_engine().submit_answer(state, answer)
-                except InterviewError as exc:
+                    if settings.interview_backend == "n8n":
+                        data = get_n8n().submit_answer(
+                            session_id=state.session.session_id,
+                            turn_number=state.turn_number,
+                            current_question=state.current_question,
+                            current_competency=state.current_competency,
+                            history=[e.model_dump(mode="json") for e in state.history],
+                            candidate_answer=answer,
+                        )
+                        state = _apply_n8n_turn(state, data, answer)
+                    else:
+                        state = get_engine().submit_answer(state, answer)
+                except (InterviewError, N8NError) as exc:
                     st.error(f"Could not process that answer: {exc}")
                     return
             st.session_state["interview_state"] = state
@@ -198,7 +292,10 @@ def main() -> None:
 
     state = st.session_state.get("interview_state")
     if state is None:
-        _render_setup(settings)
+        if settings.interview_backend == "n8n":
+            _render_n8n_loader(settings)
+        else:
+            _render_setup(settings)
         return
 
     with st.sidebar:
