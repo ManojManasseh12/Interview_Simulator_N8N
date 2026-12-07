@@ -1,0 +1,243 @@
+"""Typed contracts for everything that crosses the LLM boundary.
+
+These models are the single source of truth for the shape of:
+  * a session setup (competencies + opening question)
+  * a per-turn evaluation/decision
+  * the running interview state
+  * the final scored report
+
+They are deliberately forgiving on input (Claude sometimes returns ``"4"`` or
+``"Probe"``) and strict on output (our code can trust the fields).
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class Seniority(str, Enum):
+    """Interview seniority band, drives difficulty in the prompt."""
+
+    junior = "junior"
+    mid = "mid"
+    senior = "senior"
+
+
+class Decision(str, Enum):
+    """What the interviewer should do next, given the last answer."""
+
+    probe = "probe"        # weak answer → follow up on the same gap
+    advance = "advance"    # strong answer → move to an untouched competency
+    escalate = "escalate"  # strong answer → same topic, harder
+    redirect = "redirect"  # off-topic → steer back gracefully
+
+
+class _ForgivingModel(BaseModel):
+    model_config = ConfigDict(extra="ignore", use_enum_values=False)
+
+
+class Competency(_ForgivingModel):
+    name: str
+    weight: int = Field(default=1, ge=1, le=5)
+
+    @field_validator("name")
+    @classmethod
+    def _non_empty(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("competency name cannot be empty")
+        return v
+
+
+class SessionSetup(_ForgivingModel):
+    """Everything needed to start an interview for one candidate."""
+
+    session_id: str
+    job_title: str
+    job_description: str = ""
+    seniority: Seniority = Seniority.mid
+    competencies: list[Competency]
+    first_question: str
+    status: str = "ready"
+
+    @field_validator("seniority", mode="before")
+    @classmethod
+    def _normalise_seniority(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+    @field_validator("competencies")
+    @classmethod
+    def _at_least_one(cls, v: list[Competency]) -> list[Competency]:
+        if not v:
+            raise ValueError("at least one competency is required")
+        return v
+
+
+class Evaluation(_ForgivingModel):
+    """Score and feedback for a single answer."""
+
+    competency: str
+    score: int = Field(ge=1, le=5)
+    strengths: str = ""
+    gaps: str = ""
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _coerce_score(cls, v: Any) -> Any:
+        if isinstance(v, float):
+            v = round(v)
+        if isinstance(v, str):
+            v = v.strip()
+            try:
+                v = int(float(v))
+            except ValueError:
+                return v
+        if isinstance(v, int):
+            return max(1, min(5, v))
+        return v
+
+    @field_validator("competency")
+    @classmethod
+    def _clean_competency(cls, v: str) -> str:
+        return v.strip()
+
+
+class TurnResult(_ForgivingModel):
+    """The exact JSON object Claude must return for every candidate answer."""
+
+    evaluation: Evaluation
+    decision: Decision
+    off_topic: bool = False
+    why_note: str
+    next_question: str = ""
+    interview_complete: bool = False
+
+    @field_validator("decision", mode="before")
+    @classmethod
+    def _normalise_decision(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip().lower()
+        return v
+
+    @field_validator("off_topic", "interview_complete", mode="before")
+    @classmethod
+    def _coerce_bool(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower() in {"true", "1", "yes", "y"}
+        return v
+
+    @field_validator("why_note", "next_question")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        return v.strip()
+
+
+class TurnLogEntry(_ForgivingModel):
+    """One completed Q&A turn, persisted for the report and history."""
+
+    turn_number: int = Field(ge=1)
+    competency: str
+    question: str
+    answer: str
+    score: int = Field(ge=1, le=5)
+    decision: Decision
+    off_topic: bool = False
+    why_note: str
+    strengths: str = ""
+    gaps: str = ""
+
+
+class InterviewState(_ForgivingModel):
+    """Running state for a single interview, shared by CLI and Streamlit."""
+
+    session: SessionSetup
+    current_question: str
+    current_competency: str = ""
+    history: list[TurnLogEntry] = Field(default_factory=list)
+    completed: bool = False
+
+    @property
+    def turn_number(self) -> int:
+        """The number of the turn currently being answered (1-based)."""
+        return len(self.history) + 1
+
+    @property
+    def answers_given(self) -> int:
+        return len(self.history)
+
+    def scores_by_competency(self) -> dict[str, list[int]]:
+        scores: dict[str, list[int]] = {}
+        for entry in self.history:
+            scores.setdefault(entry.competency, []).append(entry.score)
+        return scores
+
+    def asked_competencies(self) -> set[str]:
+        return {entry.competency for entry in self.history}
+
+    def untouched_competencies(self) -> list[str]:
+        asked = self.asked_competencies()
+        return [c.name for c in self.session.competencies if c.name not in asked]
+
+    def probes_on(self, competency: str) -> int:
+        """Consecutive probe decisions at the tail for a competency."""
+        count = 0
+        for entry in reversed(self.history):
+            if entry.competency == competency and entry.decision == Decision.probe.value:
+                count += 1
+            else:
+                break
+        return count
+
+
+class CompetencyScore(_ForgivingModel):
+    """Aggregated result for one competency across the whole interview."""
+
+    competency: str
+    average: float = Field(ge=1.0, le=5.0)
+    turns: int = Field(ge=1)
+    weight: int = Field(default=1, ge=1, le=5)
+
+
+class InterviewReport(_ForgivingModel):
+    """Final, downloadable report."""
+
+    session_id: str
+    job_title: str
+    seniority: Seniority
+    total_turns: int = Field(ge=1)
+    competencies: list[CompetencyScore]
+    overall_score: float = Field(ge=1.0, le=5.0)
+    summary: str
+    recommendation: str  # "hire" | "maybe" | "no-hire"
+    strengths: list[str] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)
+
+    @field_validator("recommendation", mode="before")
+    @classmethod
+    def _normalise_recommendation(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip().lower().replace("_", "-").replace(" ", "-")
+            if v in {"hire", "strong-hire", "yes"}:
+                return "hire"
+            if v in {"no-hire", "nohire", "reject", "no"}:
+                return "no-hire"
+            if v in {"maybe", "hold", "borderline"}:
+                return "maybe"
+        return v
+
+    @field_validator("recommendation")
+    @classmethod
+    def _valid_recommendation(cls, v: str) -> str:
+        if v not in {"hire", "maybe", "no-hire"}:
+            raise ValueError("recommendation must be hire, maybe or no-hire")
+        return v
+
+
+def turn_result_json_schema() -> dict[str, Any]:
+    """JSON schema for ``TurnResult`` — embedded in the per-turn system prompt."""
+    return TurnResult.model_json_schema()
