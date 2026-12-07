@@ -1,0 +1,17 @@
+# Core
+anthropic>=0.39.0
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+pydantic-settings>=2.2.1
+
+# UI
+streamlit>=1.36.0
+
+# Report export
+fpdf2>=2.7.9
+
+# n8n webhook client
+requests>=2.32.0
+
+# Testing / tooling
+pytest>=8.0.0

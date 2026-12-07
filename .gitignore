@@ -1,0 +1,40 @@
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+build/
+dist/
+
+# ── Secrets / environment ─────────────────────────────────
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# ── Generated artefacts ───────────────────────────────────
+outputs/
+*.pdf
+!docs/*.pdf
+
+# ── Test / type tooling caches ────────────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Local data stores ─────────────────────────────────────
+*.db
+*.sqlite
+*.sqlite3
+data/*.sqlite
+data/*.db
+
+# ── OS / editors ──────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+*.swp
