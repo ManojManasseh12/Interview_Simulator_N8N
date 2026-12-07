@@ -1,0 +1,12 @@
+{
+  "answers": [
+    "I would use a counter to rate limit the API. You just increment it per request and block when it gets too high.",
+    "Rate limiting is mostly about protecting the server. I have used it before in a project but I do not remember the details.",
+    "Honestly I like pizza and I would rather talk about food.",
+    "For multiple servers, you could store the counter in Redis so every instance sees the same value. You would use an atomic increment and set an expiry window.",
+    "On the database side, I would use transactions and idempotency keys so a retried payment is not charged twice.",
+    "If the database is slow, I would add indexes, check the query plan, and cache hot reads. For writes I would keep transactions short.",
+    "I once debugged a production incident where connection pool exhaustion caused timeouts. I added a pool limit and a circuit breaker.",
+    "I would communicate by writing a short post-mortem with a timeline, impact, root cause and follow-up actions."
+  ]
+}

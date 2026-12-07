@@ -1,0 +1,17 @@
+Senior Backend Engineer — Payments Platform
+
+We are hiring a backend engineer to design and scale our payments APIs.
+
+Responsibilities
+- Design, build and operate REST APIs that serve millions of requests per day.
+- Own service reliability: latency, retries, idempotency and failure handling.
+- Model data in PostgreSQL and design migrations safely.
+- Debug production incidents and write clear post-mortems.
+- Collaborate with product, security and mobile teams.
+
+Requirements
+- Strong Python (FastAPI or similar) and API design skills.
+- Solid understanding of relational databases and transactions.
+- Experience with distributed systems, rate limiting and caching.
+- Comfortable debugging ambiguous production issues.
+- Clear written and verbal communication.
