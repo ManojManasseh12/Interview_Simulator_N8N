@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai.interviewer import InterviewEngine, InterviewError  # noqa: E402
+from app.ai.report import ReportError, build_report, render_report_markdown  # noqa: E402
 from app.ai.schemas import InterviewState  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 
@@ -38,19 +39,16 @@ def _load_answers(path: str | None) -> list[str]:
     return [str(a) for a in payload]
 
 
-def _print_report(state: InterviewState) -> None:
+def _print_report(state: InterviewState, engine: InterviewEngine) -> None:
     print("\n" + "=" * 64)
-    print("INTERVIEW COMPLETE — competency summary")
+    print("INTERVIEW COMPLETE")
     print("=" * 64)
-    scores = state.scores_by_competency()
-    for competency in state.session.competencies:
-        values = scores.get(competency.name, [])
-        if values:
-            avg = sum(values) / len(values)
-            print(f"  {competency.name:<28} avg {avg:.1f}  ({len(values)} turn(s))")
-        else:
-            print(f"  {competency.name:<28} not covered")
-    print(f"\n  Total turns: {state.answers_given}")
+    try:
+        report = build_report(state, client=engine.client, settings=engine.settings)
+    except ReportError as exc:
+        print(f"Could not build report: {exc}", file=sys.stderr)
+        return
+    print(render_report_markdown(report))
 
 
 def main() -> int:
@@ -121,7 +119,7 @@ def main() -> int:
         return 1
 
     if state.answers_given:
-        _print_report(state)
+        _print_report(state, engine)
     return 0
 
 
