@@ -20,6 +20,7 @@ import anthropic
 import requests
 
 from app.core.config import Settings, get_settings
+from app.observability import traced
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,7 @@ class LLMClient:
             )
 
     # ── low-level transport ───────────────────────────────────
+    @traced("llm.call", run_type="llm")
     def _create(
         self,
         *,
