@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: interview
+      POSTGRES_PASSWORD: interview
+      POSTGRES_DB: interviews
+    volumes:
+      - interview_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U interview -d interviews"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://interview:interview@db:5432/interviews
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
+      LLM_PROVIDER_ORDER: ${LLM_PROVIDER_ORDER:-anthropic,groq,gemini,mistral,nvidia}
+      AUTH_DISABLED: "false"
+      JWT_SECRET: ${JWT_SECRET:?set a long random JWT_SECRET}
+      CORS_ORIGINS: http://localhost:8501
+      RATE_LIMIT_PER_MINUTE: "30"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  interview_pgdata:
