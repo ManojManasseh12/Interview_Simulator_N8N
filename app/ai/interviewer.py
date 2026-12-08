@@ -16,19 +16,23 @@ import uuid
 
 from pydantic import ValidationError
 
+from app.ai.graph import (
+    build_checkpointer,
+    build_interview_graph,
+    state_from_payload,
+    state_payload,
+)
 from app.ai.llm import LLMClient, LLMError
 from app.ai.prompts import render_setup_prompt, render_turn_prompt
-from app.ai.rules import apply_rules
 from app.ai.schemas import (
     Competency,
-    Decision,
     InterviewState,
     Seniority,
     SessionSetup,
-    TurnLogEntry,
     TurnResult,
 )
 from app.core.config import Settings, get_settings
+from app.observability import configure_tracing, sanitize_for_trace
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +57,27 @@ class InterviewEngine:
         settings: Settings | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        configure_tracing(self.settings)
         self.client = client or LLMClient(self.settings)
+        self._checkpointer, self._checkpointer_conn = build_checkpointer(self.settings)
+        self._graph = build_interview_graph(
+            evaluate_turn=self._evaluate_turn,
+            settings=self.settings,
+            checkpointer=self._checkpointer,
+        )
+
+    @property
+    def graph(self):
+        """The compiled LangGraph state machine (useful for tests/tracing)."""
+        return self._graph
+
+    def close(self) -> None:
+        if self._checkpointer_conn is not None:
+            try:
+                self._checkpointer_conn.close()
+            except Exception:
+                logger.warning("Could not close the LangGraph checkpointer", exc_info=True)
+            self._checkpointer_conn = None
 
     # ── session setup (Workflow A equivalent) ─────────────────
     def create_session(
@@ -113,45 +137,32 @@ class InterviewEngine:
 
     # ── one turn (Workflow B equivalent) ──────────────────────
     def submit_answer(self, state: InterviewState, answer: str) -> InterviewState:
-        """Evaluate ``answer`` and advance the state by one turn."""
+        """Evaluate ``answer`` and advance the state by one turn.
+
+        The work is delegated to the LangGraph state machine
+        (:mod:`app.ai.graph`), which checkpoints the turn under the session id.
+        """
         if state.completed:
             raise InterviewError("This interview is already complete.")
 
         clean_answer = answer.strip() or "(no answer given)"
-        result = self._evaluate_turn(state, clean_answer)
-        outcome = apply_rules(result, state, self.settings)
-        result = outcome.result
-        for note in outcome.notes:
-            logger.info("Rule override (turn %d): %s", state.turn_number, note)
-
-        entry = TurnLogEntry(
-            turn_number=state.turn_number,
-            competency=result.evaluation.competency,
-            question=state.current_question,
-            answer=clean_answer,
-            score=result.evaluation.score,
-            decision=result.decision,
-            off_topic=result.off_topic,
-            why_note=result.why_note,
-            strengths=result.evaluation.strengths,
-            gaps=result.evaluation.gaps,
-        )
-        state.history.append(entry)
-        state.completed = result.interview_complete
-
-        if not state.completed:
-            state.current_question = result.next_question
-            state.current_competency = self._next_competency(state, result, entry)
-
-        logger.info(
-            "Turn %d [%s] score=%d decision=%s complete=%s",
-            entry.turn_number,
-            entry.competency,
-            entry.score,
-            entry.decision,
-            state.completed,
-        )
-        return state
+        payload = state_payload(state)
+        payload["answer"] = clean_answer
+        config = {
+            "configurable": {"thread_id": state.session.session_id},
+            "run_name": f"interview-turn-{state.turn_number}",
+            "metadata": sanitize_for_trace(
+                {
+                    "session_id": state.session.session_id,
+                    "turn_number": state.turn_number,
+                    "competency": state.current_competency,
+                    "min_turns": self.settings.min_turns,
+                    "max_turns": self.settings.max_turns,
+                }
+            ),
+        }
+        result = self._graph.invoke(payload, config=config)
+        return state_from_payload(result)
 
     # ── internals ─────────────────────────────────────────────
     def _evaluate_turn(self, state: InterviewState, answer: str) -> TurnResult:
@@ -189,15 +200,6 @@ class InterviewEngine:
             return TurnResult.model_validate(data)
         except ValidationError as exc:
             raise InterviewError(f"Claude returned an invalid turn payload: {exc}") from exc
-
-    @staticmethod
-    def _next_competency(
-        state: InterviewState, result: TurnResult, entry: TurnLogEntry
-    ) -> str:
-        if result.decision == Decision.advance:
-            untouched = state.untouched_competencies()
-            return untouched[0] if untouched else ""
-        return entry.competency
 
     @staticmethod
     def _parse_competencies(raw: object) -> list[Competency]:

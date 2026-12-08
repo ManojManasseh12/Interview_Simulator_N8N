@@ -1,0 +1,245 @@
+"""LangGraph state machine for one adaptive interview turn.
+
+The graph mirrors the original imperative loop, but makes each step an
+explicit node:
+
+    START -> evaluate -> apply_rules -> route -> next_competency -> commit -> END
+
+Why a graph:
+  * the decision branches (probe / advance / escalate / redirect) are nodes,
+    so they are easy to inspect, trace, and extend;
+  * a checkpointer gives every turn a durable checkpoint keyed by session id;
+  * LangSmith can trace the whole turn, not just the LLM call.
+
+The state is deliberately JSON-serializable (``TypedDict`` of plain values),
+because both the checkpointer and LangSmith persist it.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Any, Literal, TypedDict
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+
+from app.ai.rules import apply_rules
+from app.ai.schemas import InterviewState, TurnLogEntry, TurnResult
+from app.core.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
+
+Route = Literal["advance", "probe", "escalate", "redirect"]
+
+
+class InterviewGraphState(TypedDict, total=False):
+    """Everything a single graph run needs, in JSON-safe form."""
+
+    # Input snapshot
+    session: dict[str, Any]
+    current_question: str
+    current_competency: str
+    history: list[dict[str, Any]]
+    completed: bool
+    answer: str
+
+    # Evaluation + rules
+    result: dict[str, Any] | None
+    rule_notes: list[str]
+
+    # Routing / output
+    next_competency: str
+    error: str | None
+
+
+# ── payload helpers ──────────────────────────────────────────────────────────
+
+
+def state_payload(state: InterviewState) -> dict[str, Any]:
+    """Convert the Pydantic state into the JSON-safe graph input."""
+    return {
+        "session": state.session.model_dump(mode="json"),
+        "current_question": state.current_question,
+        "current_competency": state.current_competency,
+        "history": [entry.model_dump(mode="json") for entry in state.history],
+        "completed": state.completed,
+    }
+
+
+def state_from_payload(payload: dict[str, Any]) -> InterviewState:
+    """Rebuild the Pydantic state from graph output."""
+    return InterviewState.model_validate(
+        {
+            "session": payload["session"],
+            "current_question": payload["current_question"],
+            "current_competency": payload.get("current_competency", ""),
+            "history": payload.get("history", []),
+            "completed": payload.get("completed", False),
+        }
+    )
+
+
+def _interview_state(payload: InterviewGraphState) -> InterviewState:
+    return state_from_payload(
+        {
+            "session": payload["session"],
+            "current_question": payload["current_question"],
+            "current_competency": payload.get("current_competency", ""),
+            "history": payload.get("history", []),
+            "completed": payload.get("completed", False),
+        }
+    )
+
+
+# ── nodes ────────────────────────────────────────────────────────────────────
+
+
+def evaluate_node(payload: InterviewGraphState, *, evaluate_turn) -> dict[str, Any]:
+    state = _interview_state(payload)
+    result = evaluate_turn(state, payload["answer"])
+    return {"result": result.model_dump(mode="json")}
+
+
+def apply_rules_node(payload: InterviewGraphState, *, settings: Settings) -> dict[str, Any]:
+    state = _interview_state(payload)
+    result = TurnResult.model_validate(payload["result"])
+    outcome = apply_rules(result, state, settings)
+    for note in outcome.notes:
+        logger.info("Rule override (turn %d): %s", state.turn_number, note)
+    return {
+        "result": outcome.result.model_dump(mode="json"),
+        "rule_notes": outcome.notes,
+    }
+
+
+def _untouched_after_current(payload: InterviewGraphState) -> list[str]:
+    state = _interview_state(payload)
+    result = TurnResult.model_validate(payload["result"])
+    evaluated = result.evaluation.competency
+    asked = state.asked_competencies() | {evaluated}
+    return [c.name for c in state.session.competencies if c.name not in asked]
+
+
+def advance_node(payload: InterviewGraphState) -> dict[str, Any]:
+    untouched = _untouched_after_current(payload)
+    result = TurnResult.model_validate(payload["result"])
+    return {"next_competency": untouched[0] if untouched else result.evaluation.competency}
+
+
+def probe_node(payload: InterviewGraphState) -> dict[str, Any]:
+    result = TurnResult.model_validate(payload["result"])
+    return {"next_competency": result.evaluation.competency}
+
+
+def escalate_node(payload: InterviewGraphState) -> dict[str, Any]:
+    result = TurnResult.model_validate(payload["result"])
+    return {"next_competency": result.evaluation.competency}
+
+
+def redirect_node(payload: InterviewGraphState) -> dict[str, Any]:
+    result = TurnResult.model_validate(payload["result"])
+    return {"next_competency": result.evaluation.competency}
+
+
+def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
+    state = _interview_state(payload)
+    result = TurnResult.model_validate(payload["result"])
+
+    entry = TurnLogEntry(
+        turn_number=state.turn_number,
+        competency=result.evaluation.competency,
+        question=state.current_question,
+        answer=payload["answer"],
+        score=result.evaluation.score,
+        decision=result.decision,
+        off_topic=result.off_topic,
+        why_note=result.why_note,
+        strengths=result.evaluation.strengths,
+        gaps=result.evaluation.gaps,
+    )
+    state.history.append(entry)
+    state.completed = result.interview_complete
+
+    next_competency = payload.get("next_competency") or entry.competency
+    if not state.completed:
+        state.current_question = result.next_question
+        state.current_competency = next_competency
+    else:
+        state.current_competency = entry.competency
+
+    logger.info(
+        "Turn %d [%s] score=%d decision=%s complete=%s",
+        entry.turn_number,
+        entry.competency,
+        entry.score,
+        entry.decision,
+        state.completed,
+    )
+    return state_payload(state)
+
+
+# ── graph construction ───────────────────────────────────────────────────────
+
+
+def route_after_rules(payload: InterviewGraphState) -> Route:
+    """Conditional edge: the decision the rules layer settled on."""
+    result = TurnResult.model_validate(payload["result"])
+    return result.decision.value  # type: ignore[return-value]
+
+
+def build_interview_graph(
+    *,
+    evaluate_turn,
+    settings: Settings | None = None,
+    checkpointer=None,
+):
+    """Compile the per-turn graph. ``evaluate_turn`` is the engine's LLM call."""
+    settings = settings or get_settings()
+    builder = StateGraph(InterviewGraphState)
+
+    builder.add_node(
+        "evaluate", lambda state: evaluate_node(state, evaluate_turn=evaluate_turn)
+    )
+    builder.add_node(
+        "apply_rules", lambda state: apply_rules_node(state, settings=settings)
+    )
+    builder.add_node("advance", advance_node)
+    builder.add_node("probe", probe_node)
+    builder.add_node("escalate", escalate_node)
+    builder.add_node("redirect", redirect_node)
+    builder.add_node("commit", commit_node)
+
+    builder.add_edge(START, "evaluate")
+    builder.add_edge("evaluate", "apply_rules")
+    builder.add_conditional_edges(
+        "apply_rules",
+        route_after_rules,
+        {
+            "advance": "advance",
+            "probe": "probe",
+            "escalate": "escalate",
+            "redirect": "redirect",
+        },
+    )
+    for branch in ("advance", "probe", "escalate", "redirect"):
+        builder.add_edge(branch, "commit")
+    builder.add_edge("commit", END)
+
+    return builder.compile(checkpointer=checkpointer)
+
+
+def build_checkpointer(settings: Settings) -> tuple[Any, sqlite3.Connection | None]:
+    """Return ``(checkpointer, connection)`` for the configured backend.
+
+    ``memory`` is used by tests and short-lived workers. ``sqlite`` (default)
+    survives a process restart, so an interview can resume where it stopped.
+    """
+    if settings.langgraph_checkpoint_backend == "sqlite":
+        path = settings.checkpoint_db
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(path), check_same_thread=False)
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        return SqliteSaver(connection), connection
+    return MemorySaver(), None

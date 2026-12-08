@@ -20,7 +20,13 @@ from app.core.config import Settings  # noqa: E402
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(min_turns=8, max_turns=10, max_probes_per_competency=3)
+    return Settings(
+        min_turns=8,
+        max_turns=10,
+        max_probes_per_competency=3,
+        langgraph_checkpoint_backend="memory",
+        auth_disabled=True,
+    )
 
 
 @pytest.fixture
