@@ -7,7 +7,6 @@ JSON examples and schemas do not clash with Python ``str.format`` braces.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from string import Template
 
 from app.ai.schemas import (
