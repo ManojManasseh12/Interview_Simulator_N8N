@@ -1,7 +1,10 @@
 """Streamlit chat UI for the adaptive interview.
 
-Local mode only in this commit: the UI drives ``InterviewEngine`` directly.
-The n8n webhook path is layered on in the n8n commits without changing this UI.
+``INTERVIEW_BACKEND`` selects how the UI reaches the interview engine:
+
+- ``local`` drives :class:`InterviewEngine` in-process and persists in SQLite.
+- ``n8n``   calls the n8n Cloud webhooks.
+- ``api``   calls the FastAPI backend in :mod:`app.api` over HTTP.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from app.ai.report import ReportError, build_report
 from app.ai.schemas import InterviewReport, InterviewState, SessionSetup, TurnLogEntry
 from app.core.config import Settings, get_settings
 from app.db.repository import InterviewRepository
+from app.services.api_client import ApiError, InterviewApiClient
 from app.services.n8n_client import N8NClient, N8NError
 from app.services.pdf import render_report_pdf
 
@@ -43,6 +47,11 @@ def get_repository() -> InterviewRepository:
     return InterviewRepository()
 
 
+@st.cache_resource
+def get_api() -> InterviewApiClient:
+    return InterviewApiClient()
+
+
 def _save_state(state: InterviewState) -> None:
     """Persist after every turn so a refresh cannot lose the interview."""
     try:
@@ -65,6 +74,65 @@ def _load_stored_session(session_id: str) -> None:
         st.error(f"No stored interview {session_id!r}.")
         return
     _activate_state(state)
+
+
+def _load_api_session(session_id: str) -> None:
+    with st.spinner("Fetching session from the API…"):
+        try:
+            state = get_api().get_session(session_id)
+        except ApiError as exc:
+            st.error(f"Could not load session {session_id!r}: {exc}")
+            return
+    _activate_state(state)
+
+
+def _render_api_setup(settings: Settings) -> None:
+    st.markdown("### Start an interview")
+    st.caption(
+        "The Streamlit frontend calls the FastAPI backend. Set `AUTH_DISABLED=true` "
+        "for local demos, or provide an admin `API_TOKEN`."
+    )
+
+    query_id = str(st.query_params.get("session", "")).strip()
+    if query_id and not st.session_state.get("interview_boot_checked"):
+        st.session_state["interview_boot_checked"] = True
+        _load_api_session(query_id)
+
+    with st.form("api_setup"):
+        job_title = st.text_input("Job title", value="Backend Engineer")
+        job_description = st.text_area("Job description", value=EXAMPLE_JD, height=220)
+        seniority = st.selectbox("Seniority", ["junior", "mid", "senior"], index=1)
+        submitted = st.form_submit_button("Start interview", type="primary")
+
+    if submitted:
+        if not job_description.strip():
+            st.warning("Please paste a job description.")
+            return
+        with st.spinner("Preparing your interview on the API…"):
+            try:
+                state = get_api().create_session(
+                    job_title=job_title,
+                    job_description=job_description,
+                    seniority=seniority,
+                )
+            except ApiError as exc:
+                st.error(f"Could not start the interview: {exc}")
+                return
+        _activate_state(state)
+
+    try:
+        recent = get_api().list_sessions()[:5]
+    except ApiError:
+        recent = []
+    if recent:
+        with st.expander("Resume a stored interview", expanded=False):
+            for row in recent:
+                label = (
+                    f"{row['session_id']} · {row['job_title']} · "
+                    f"{row['turns']} turn(s) · {row['status']}"
+                )
+                if st.button(label, key=f"api_resume_{row['session_id']}"):
+                    _load_api_session(row["session_id"])
 
 
 def _session_from_n8n(data: dict) -> SessionSetup:
@@ -204,7 +272,7 @@ def _render_history(state: InterviewState) -> None:
                 st.warning("Off-topic answer — the interviewer redirected gracefully.")
 
 
-def _render_report(report: InterviewReport, history) -> None:
+def _render_report(report: InterviewReport, history, pdf_bytes: bytes | None = None) -> None:
     st.divider()
     st.markdown("### Final report")
     col_a, col_b, col_c = st.columns(3)
@@ -245,7 +313,7 @@ def _render_report(report: InterviewReport, history) -> None:
     )
     st.download_button(
         "⬇️ Download PDF report",
-        data=render_report_pdf(report, history),
+        data=pdf_bytes if pdf_bytes is not None else render_report_pdf(report, history),
         file_name=f"{report.session_id}_interview_report.pdf",
         mime="application/pdf",
         type="primary",
@@ -289,17 +357,38 @@ def _render_interview(state: InterviewState, settings: Settings) -> None:
                             candidate_answer=answer,
                         )
                         state = _apply_n8n_turn(state, data, answer)
+                    elif settings.interview_backend == "api":
+                        state, _turn = get_api().submit_answer(
+                            state.session.session_id, answer
+                        )
                     else:
                         state = get_engine().submit_answer(state, answer)
-                except (InterviewError, N8NError) as exc:
+                except (InterviewError, N8NError, ApiError) as exc:
                     st.error(f"Could not process that answer: {exc}")
                     return
-            _save_state(state)
+            if settings.interview_backend != "api":
+                _save_state(state)
             st.session_state["interview_state"] = state
             st.rerun()
 
     if state.completed:
         st.success("Interview complete.")
+        if settings.interview_backend == "api":
+            report = st.session_state.get("interview_report")
+            pdf_bytes: bytes | None = None
+            if report is None:
+                with st.spinner("Fetching the scored report from the API…"):
+                    try:
+                        report = get_api().get_report(state.session.session_id)
+                        pdf_bytes = get_api().get_report_pdf(state.session.session_id)
+                    except ApiError as exc:
+                        st.error(f"Could not fetch the report: {exc}")
+                        report = None
+            if report is not None:
+                st.session_state["interview_report"] = report
+                _render_report(report, state.history, pdf_bytes)
+            return
+
         report = st.session_state.get("interview_report")
         if report is None:
             report = get_repository().load_report(state.session.session_id)
@@ -325,7 +414,7 @@ def main() -> None:
     st.title(f"🎤 {settings.app_title}")
     st.caption('"An interview that actually reacts to what you just said."')
 
-    if not settings.has_llm_key:
+    if settings.interview_backend == "local" and not settings.has_llm_key:
         st.error(
             "No LLM provider API key is configured. Copy `.env.example` to `.env` "
             "and add at least one provider key."
@@ -336,7 +425,7 @@ def main() -> None:
     if state is None:
         query_id = str(st.query_params.get("session", "")).strip()
         if (
-            settings.interview_backend != "n8n"
+            settings.interview_backend == "local"
             and query_id
             and not st.session_state.get("interview_boot_checked")
         ):
@@ -346,6 +435,8 @@ def main() -> None:
                 _activate_state(stored)
         if settings.interview_backend == "n8n":
             _render_n8n_loader(settings)
+        elif settings.interview_backend == "api":
+            _render_api_setup(settings)
         else:
             _render_setup(settings)
         return
