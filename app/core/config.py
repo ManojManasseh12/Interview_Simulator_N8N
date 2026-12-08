@@ -86,7 +86,11 @@ class Settings(BaseSettings):
     # postgresql+psycopg://user:pass@host:5432/interviews
     database_url: str = ""
     api_base_url: str = "http://localhost:8000"
-    jwt_secret: str = "dev-only-change-me"
+    api_token: str = Field(
+        default="", description="Optional bearer token for the FastAPI backend"
+    )
+    api_timeout_seconds: float = Field(default=60.0, gt=0)
+    jwt_secret: str = "dev-only-change-me-not-for-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=720, ge=1)
     auth_disabled: bool = Field(
