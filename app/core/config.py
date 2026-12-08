@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Backend selection ─────────────────────────────────────
-    interview_backend: str = Field(default="local", pattern="^(local|n8n)$")
+    interview_backend: str = Field(default="local", pattern="^(local|n8n|api)$")
 
     # ── n8n ───────────────────────────────────────────────────
     n8n_base_url: str = ""
@@ -65,8 +65,37 @@ class Settings(BaseSettings):
 
     # ── Storage / app ─────────────────────────────────────────
     session_db_path: str = "data/interviews.sqlite"
+    # LangGraph checkpoints: "sqlite" survives restarts, "memory" is for tests.
+    langgraph_checkpoint_backend: str = Field(
+        default="sqlite", pattern="^(memory|sqlite)$"
+    )
+    langgraph_checkpoint_db: str = "data/checkpoints.sqlite"
     app_title: str = "Adaptive Interview Simulator"
     log_level: str = "INFO"
+
+    # ── Observability (optional) ──────────────────────────────
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "interview-simulator"
+    langsmith_endpoint: str = ""
+    langsmith_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    langsmith_user_salt: str = "interview-simulator"
+
+    # ── HTTP API / auth / limits ──────────────────────────────
+    # DATABASE_URL wins over SESSION_DB_PATH. Postgres example:
+    # postgresql+psycopg://user:pass@host:5432/interviews
+    database_url: str = ""
+    api_base_url: str = "http://localhost:8000"
+    jwt_secret: str = "dev-only-change-me"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = Field(default=720, ge=1)
+    auth_disabled: bool = Field(
+        default=True,
+        description="Local/demo default. Set AUTH_DISABLED=false in production.",
+    )
+    rate_limit_per_minute: int = Field(default=30, ge=0)
+    rate_limit_window_seconds: float = Field(default=60.0, gt=0)
+    cors_origins: str = "http://localhost:8501"
 
     # ── Derived helpers ───────────────────────────────────────
     @model_validator(mode="after")
@@ -136,6 +165,30 @@ class Settings(BaseSettings):
             path = PROJECT_ROOT / path
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def checkpoint_db(self) -> Path:
+        path = Path(self.langgraph_checkpoint_db)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def database_url_effective(self) -> str:
+        """Postgres when configured, otherwise the local SQLite session file."""
+        if self.database_url.strip():
+            return self.database_url.strip()
+        return f"sqlite:///{self.session_db}"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def langsmith_enabled(self) -> bool:
+        """True only when tracing is explicitly on and a key is present."""
+        return bool(self.langsmith_tracing and self.langsmith_api_key.strip())
 
     def webhook_url(self, path: str) -> str:
         """Build a full production webhook URL for an n8n Cloud instance."""
