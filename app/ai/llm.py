@@ -121,7 +121,7 @@ class LLMClient:
         self._client = client
         if "anthropic" in self.providers and self._client is None:
             self._client = anthropic.Anthropic(
-                api_key=self.settings.anthropic_api_key,
+                api_key=self.settings.anthropic_api_key_effective,
                 timeout=float(self.settings.llm_timeout_seconds),
                 max_retries=0,
             )

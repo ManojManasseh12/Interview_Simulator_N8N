@@ -26,8 +26,14 @@ class Settings(BaseSettings):
     )
 
     # ── LLM providers ─────────────────────────────────────────
+    # Claude is the interview model. Other providers are explicit fallbacks,
+    # used only when Anthropic is unavailable or rate-limited.
     anthropic_api_key: str = Field(
-        default="", description="Optional Anthropic API key"
+        default="", description="Anthropic API key (primary interview model)"
+    )
+    # Backwards-compatible alias: older local .env files used CLAUDE_API_KEY.
+    claude_api_key: str = Field(
+        default="", description="Legacy alias for ANTHROPIC_API_KEY"
     )
     anthropic_model: str = "claude-sonnet-4-20250514"
     anthropic_fast_model: str = "claude-3-5-haiku-latest"
@@ -39,7 +45,7 @@ class Settings(BaseSettings):
     mistral_model: str = "mistral-small-latest"
     nvidia_api_key: str = ""
     nvidia_model: str = "openai/gpt-oss-20b"
-    llm_provider_order: str = "groq,gemini,mistral,nvidia,anthropic"
+    llm_provider_order: str = "anthropic,groq,gemini,mistral,nvidia"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Backend selection ─────────────────────────────────────
@@ -49,7 +55,6 @@ class Settings(BaseSettings):
     n8n_base_url: str = ""
     n8n_setup_webhook_path: str = "interview-setup"
     n8n_turn_webhook_path: str = "interview-turn"
-    n8n_report_webhook_path: str = "interview-report"
     n8n_session_webhook_path: str = "interview-session"
     n8n_timeout_seconds: float = Field(default=60.0, gt=0)
 
@@ -71,14 +76,19 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def anthropic_api_key_effective(self) -> str:
+        """Anthropic key, accepting the legacy ``CLAUDE_API_KEY`` alias."""
+        return (self.anthropic_api_key or self.claude_api_key).strip()
+
+    @property
     def anthropic_model_effective(self) -> str:
         """Model to use for heavy calls, with an env-var-friendly fallback."""
         return self.anthropic_model or self.anthropic_fast_model
 
     @property
     def has_claude_key(self) -> bool:
-        """True only when a real-looking key is configured."""
-        key = self.anthropic_api_key.strip()
+        """True only when a real-looking Anthropic key is configured."""
+        key = self.anthropic_api_key_effective
         return bool(key) and not key.startswith("sk-ant-xxx")
 
     @property
@@ -144,10 +154,6 @@ class Settings(BaseSettings):
     @property
     def turn_webhook_url(self) -> str:
         return self.webhook_url(self.n8n_turn_webhook_path)
-
-    @property
-    def report_webhook_url(self) -> str:
-        return self.webhook_url(self.n8n_report_webhook_path)
 
     @property
     def session_webhook_url(self) -> str:
