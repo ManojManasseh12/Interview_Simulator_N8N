@@ -14,6 +14,7 @@ from app.ai.interviewer import InterviewEngine, InterviewError
 from app.ai.report import ReportError, build_report
 from app.ai.schemas import InterviewReport, InterviewState, SessionSetup, TurnLogEntry
 from app.core.config import Settings, get_settings
+from app.db.repository import InterviewRepository
 from app.services.n8n_client import N8NClient, N8NError
 from app.services.pdf import render_report_pdf
 
@@ -35,6 +36,35 @@ def get_engine() -> InterviewEngine:
 @st.cache_resource
 def get_n8n() -> N8NClient:
     return N8NClient()
+
+
+@st.cache_resource
+def get_repository() -> InterviewRepository:
+    return InterviewRepository()
+
+
+def _save_state(state: InterviewState) -> None:
+    """Persist after every turn so a refresh cannot lose the interview."""
+    try:
+        get_repository().save_state(state)
+    except Exception as exc:  # noqa: BLE001 - persistence must not break the UI
+        st.warning(f"Could not save the interview locally: {exc}")
+
+
+def _activate_state(state: InterviewState) -> None:
+    st.session_state["interview_state"] = state
+    st.session_state.pop("interview_report", None)
+    st.session_state.pop("interview_boot_checked", None)
+    st.query_params["session"] = state.session.session_id
+    st.rerun()
+
+
+def _load_stored_session(session_id: str) -> None:
+    state = get_repository().load_state(session_id)
+    if state is None:
+        st.error(f"No stored interview {session_id!r}.")
+        return
+    _activate_state(state)
 
 
 def _session_from_n8n(data: dict) -> SessionSetup:
@@ -60,12 +90,9 @@ def _load_n8n_session(session_id: str) -> None:
         except Exception as exc:  # noqa: BLE001 - show a friendly UI error
             st.error(f"Could not load session {session_id!r}: {exc}")
             return
-    st.session_state["interview_state"] = InterviewState(
-        session=session, current_question=session.first_question
-    )
-    st.session_state.pop("interview_report", None)
-    st.session_state.pop("interview_boot_checked", None)
-    st.rerun()
+    state = InterviewState(session=session, current_question=session.first_question)
+    _save_state(state)
+    _activate_state(state)
 
 
 def _apply_n8n_turn(state: InterviewState, data: dict, answer: str) -> InterviewState:
@@ -97,6 +124,7 @@ def _reset_interview() -> None:
     for key in list(st.session_state.keys()):
         if key.startswith("interview_"):
             del st.session_state[key]
+    st.query_params.clear()
 
 
 def _render_setup(settings: Settings) -> None:
@@ -125,9 +153,19 @@ def _render_setup(settings: Settings) -> None:
             except InterviewError as exc:
                 st.error(f"Could not start the interview: {exc}")
                 return
-        st.session_state["interview_state"] = state
-        st.session_state.pop("interview_report", None)
-        st.rerun()
+        _save_state(state)
+        _activate_state(state)
+
+    recent = get_repository().list_sessions(limit=5)
+    if recent:
+        with st.expander("Resume a stored interview", expanded=False):
+            for row in recent:
+                label = (
+                    f"{row['session_id']} · {row['job_title']} · "
+                    f"{row['turns']} turn(s) · {row['status']}"
+                )
+                if st.button(label, key=f"resume_{row['session_id']}"):
+                    _load_stored_session(row["session_id"])
 
 
 def _render_n8n_loader(settings: Settings) -> None:
@@ -256,12 +294,15 @@ def _render_interview(state: InterviewState, settings: Settings) -> None:
                 except (InterviewError, N8NError) as exc:
                     st.error(f"Could not process that answer: {exc}")
                     return
+            _save_state(state)
             st.session_state["interview_state"] = state
             st.rerun()
 
     if state.completed:
         st.success("Interview complete.")
         report = st.session_state.get("interview_report")
+        if report is None:
+            report = get_repository().load_report(state.session.session_id)
         if report is None:
             with st.spinner("Scoring the interview and writing the report…"):
                 try:
@@ -272,8 +313,9 @@ def _render_interview(state: InterviewState, settings: Settings) -> None:
                     st.error(f"Could not build the report: {exc}")
                     report = None
             if report is not None:
-                st.session_state["interview_report"] = report
+                get_repository().save_report(report)
         if report is not None:
+            st.session_state["interview_report"] = report
             _render_report(report, state.history)
 
 
@@ -292,6 +334,16 @@ def main() -> None:
 
     state = st.session_state.get("interview_state")
     if state is None:
+        query_id = str(st.query_params.get("session", "")).strip()
+        if (
+            settings.interview_backend != "n8n"
+            and query_id
+            and not st.session_state.get("interview_boot_checked")
+        ):
+            st.session_state["interview_boot_checked"] = True
+            stored = get_repository().load_state(query_id)
+            if stored is not None:
+                _activate_state(stored)
         if settings.interview_backend == "n8n":
             _render_n8n_loader(settings)
         else:
