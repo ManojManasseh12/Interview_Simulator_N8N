@@ -1,0 +1,40 @@
+# Offline CI: lint, unit tests, and the behavioral eval scenarios.
+# No secrets are needed; LLM calls are faked and persistence is temporary.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Behavioral evals
+        run: python evals/run_evals.py
+
+    env:
+      # Hard fence: CI must never call a real provider or tracing service.
+      ANTHROPIC_API_KEY: ""
+      GROQ_API_KEY: ""
+      GEMINI_API_KEY: ""
+      MISTRAL_API_KEY: ""
+      NVIDIA_API_KEY: ""
+      LANGSMITH_TRACING: "false"
+      AUTH_DISABLED: "true"
