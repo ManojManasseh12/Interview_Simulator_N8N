@@ -65,7 +65,7 @@ export default async function Home() {
           title="Database"
           value={health ? health.database : "—"}
           tone="neutral"
-          detail={health ? `Auth ${health.auth_disabled ? "disabled" : "enabled"}` : "No response"}
+          detail={health ? `Auth ${health.auth ?? (health.auth_disabled ? "disabled" : "enabled")}` : "No response"}
         />
         <StatusCard
           title="Interview rules"

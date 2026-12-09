@@ -60,6 +60,7 @@ Tables:
 | `sessions` | One row per interview, canonical state as JSONB |
 | `turns` | One row per answered question (normalized history) |
 | `reports` | Final scored report as JSONB |
+| `profiles` | Mirrored Supabase users (email, provider, first/last seen) |
 
 The script also enables Row Level Security with no policies, so the public
 `anon`/`authenticated` keys cannot read interview data. The backend connects
@@ -150,6 +151,72 @@ same column names. JSON columns (`state`, `report`) must be valid JSONB.
 
 ---
 
+## 8. Enable Supabase Auth
+
+Auth is optional and mirrors the `apifix-ai` pattern: the frontend signs users
+in with Supabase, and the backend verifies the issued JWT against the project's
+public JWKS. The backend never sees passwords.
+
+### 8.1 Create a user
+
+Supabase → **Authentication → Users → Add user**. For a quick demo, turn off
+**Confirm email** under **Authentication → Providers → Email** so sign-up
+returns a session immediately.
+
+### 8.2 Configure the backend
+
+In `backend/.env`:
+
+```dotenv
+SUPABASE_AUTH_URL=https://<project-ref>.supabase.co
+SUPABASE_AUTH_JWKS_URL=https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
+# Public anon key; also goes in frontend/.env.local below.
+SUPABASE_AUTH_ANON_KEY=<anon-key>
+```
+
+Setting `SUPABASE_AUTH_JWKS_URL` switches protected routes into verified mode,
+even if `AUTH_DISABLED=true`. Remove the URL to return to local
+`AUTH_DISABLED` / HS256 tokens.
+
+Restart the API and check:
+
+```bash
+curl -s http://127.0.0.1:8000/api/health
+```
+
+```json
+{"ok": true, "database": "supabase", "auth": "supabase", ...}
+```
+
+Requests without a bearer token now return `401`. A verified user is treated as
+a workspace `admin`, so the hiring-manager endpoints work after login. Their
+account is mirrored into `public.profiles` on first request.
+
+### 8.3 Configure the frontend
+
+In `frontend/.env.local`:
+
+```dotenv
+NEXT_PUBLIC_SUPABASE_AUTH_URL=https://<project-ref>.supabase.co
+NEXT_PUBLIC_SUPABASE_AUTH_ANON_KEY=<anon-key>
+```
+
+Restart `npm run dev`. The app now shows a login screen; after sign-in it sends
+`Authorization: Bearer <token>` to the API, and the header shows the email and a
+**Sign out** button. With these variables unset the UI is unchanged and the
+local backend stays open.
+
+### 8.4 Google sign-in (optional)
+
+Supabase → **Authentication → Providers → Google**, then add your app origin
+(`http://localhost:3000`) under **Authentication → URL Configuration → Redirect
+URLs**. The login screen's **Continue with Google** button uses that redirect.
+
+> The anon key is public by design. Never put the `service_role` key in either
+> `.env` file or the browser bundle.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -160,6 +227,10 @@ same column names. JSON columns (`state`, `report`) must be valid JSONB.
 | Connection times out | The project may be paused; open the Supabase dashboard to resume it. |
 | `relation "sessions" does not exist` | Run `backend/sql/schema.sql`, or let the API start once so `create_all` runs. |
 | Health still says `sqlite` | `DATABASE_URL` is empty or still contains a placeholder such as `<ref>`. |
+| Every API call returns `401` | Set `SUPABASE_AUTH_JWKS_URL` in `backend/.env` and restart; confirm the token is being sent (`Authorization: Bearer …`). |
+| Login works but API says `401 Invalid or expired token` | `SUPABASE_AUTH_URL` / JWKS must belong to the same project as the anon key. Check the issuer is `https://<ref>.supabase.co/auth/v1`. |
+| Frontend never shows the login screen | `NEXT_PUBLIC_SUPABASE_AUTH_URL` and `NEXT_PUBLIC_SUPABASE_AUTH_ANON_KEY` must be in `frontend/.env.local`; restart `npm run dev`. |
+| `profiles` stays empty | Profile mirroring only runs with `DATABASE_URL` set; local SQLite skips it. |
 
 ---
 
@@ -167,6 +238,7 @@ same column names. JSON columns (`state`, `report`) must be valid JSONB.
 
 - Transactions and JSON work the same as local Postgres. `JSON` columns become
   `JSONB` on Postgres automatically.
-- The rate limiter and JWT auth are unchanged.
-- Supabase Auth is **not** required; the backend keeps its own JWT roles. You
-  can adopt Supabase Auth later without changing the database tables.
+- Without Supabase Auth, the rate limiter and local HS256 JWT roles are
+  unchanged. With `SUPABASE_AUTH_JWKS_URL` set, verified Supabase users are
+  treated as workspace admins.
+- Supabase Auth is **optional**; the database tables work with either mode.

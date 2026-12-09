@@ -50,10 +50,14 @@ def create_app(
         app.state.engine = engine or InterviewEngine(settings=settings)
         app.state.repository = repository or InterviewRepository(settings=settings)
         logger.info(
-            "Interview API ready (%s)",
+            "Interview API ready (database=%s, checkpoint=%s, auth=%s)",
             "postgres"
             if settings.database_url_effective.startswith("postgresql")
             else "sqlite",
+            settings.langgraph_checkpoint_backend,
+            "supabase"
+            if settings.auth_enabled
+            else ("disabled" if settings.auth_disabled else "jwt"),
         )
         try:
             yield

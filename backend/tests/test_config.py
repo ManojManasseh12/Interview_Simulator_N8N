@@ -93,3 +93,40 @@ def test_postgres_dsn_removes_sqlalchemy_driver_suffix():
 def test_checkpoint_backend_accepts_postgres():
     settings = _settings(langgraph_checkpoint_backend="postgres")
     assert settings.langgraph_checkpoint_backend == "postgres"
+
+
+def test_supabase_auth_is_off_by_default():
+    settings = _settings()
+    assert settings.auth_enabled is False
+    assert settings.auth_issuer.endswith("/auth/v1")
+
+
+def test_supabase_auth_enables_on_a_real_jwks_url():
+    settings = _settings(
+        supabase_auth_url="https://demo.supabase.co",
+        supabase_auth_jwks_url=(
+            "https://demo.supabase.co/auth/v1/.well-known/jwks.json"
+        ),
+    )
+    assert settings.auth_enabled is True
+    assert settings.auth_issuer == "https://demo.supabase.co/auth/v1"
+
+
+def test_supabase_auth_ignores_template_values():
+    settings = _settings(
+        supabase_auth_url="https://<project-ref>.supabase.co",
+        supabase_auth_jwks_url=(
+            "https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json"
+        ),
+    )
+    assert settings.auth_enabled is False
+
+
+def test_auth_issuer_is_derived_from_jwks_when_url_is_missing():
+    settings = _settings(
+        supabase_auth_url="",
+        supabase_auth_jwks_url=(
+            "https://demo.supabase.co/auth/v1/.well-known/jwks.json"
+        ),
+    )
+    assert settings.auth_issuer == "https://demo.supabase.co/auth/v1"

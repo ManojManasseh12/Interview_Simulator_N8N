@@ -23,11 +23,16 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  token?: string | null,
+): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
     cache: "no-store",
@@ -56,6 +61,8 @@ export interface Health {
   ok: boolean;
   service: string;
   database: string;
+  /** "supabase" | "jwt" | "disabled" (older backends omit this). */
+  auth?: string;
   auth_disabled: boolean;
   langsmith: { enabled: boolean; project: string | null };
   rules: {
@@ -94,38 +101,68 @@ export interface TurnResponse {
 export const api = {
   health: () => request<Health>("/api/health"),
 
-  listSessions: () => request<SessionSummary[]>("/api/sessions"),
+  listSessions: (token?: string | null) =>
+    request<SessionSummary[]>("/api/sessions", undefined, token),
 
-  getSession: (sessionId: string) =>
+  getSession: (sessionId: string, token?: string | null) =>
     request<Record<string, unknown>>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
+      undefined,
+      token,
     ),
 
-  createSession: (body: SessionCreate) =>
-    request<Record<string, unknown>>("/api/sessions", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+  createSession: (body: SessionCreate, token?: string | null) =>
+    request<Record<string, unknown>>(
+      "/api/sessions",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+      token,
+    ),
 
-  submitAnswer: (sessionId: string, answer: string) =>
+  submitAnswer: (sessionId: string, answer: string, token?: string | null) =>
     request<TurnResponse>(
       `/api/sessions/${encodeURIComponent(sessionId)}/answers`,
       {
         method: "POST",
         body: JSON.stringify({ answer } satisfies AnswerCreate),
       },
+      token,
     ),
 
-  getReport: (sessionId: string) =>
+  getReport: (sessionId: string, token?: string | null) =>
     request<Record<string, unknown>>(
       `/api/sessions/${encodeURIComponent(sessionId)}/report`,
+      undefined,
+      token,
     ),
 
   reportPdfUrl: (sessionId: string) =>
     `${API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/report.pdf`,
 
-  deleteSession: (sessionId: string) =>
-    request<void>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
-    }),
+  /** Fetch the PDF with the bearer token so protected reports work. */
+  fetchReportPdf: async (
+    sessionId: string,
+    token?: string | null,
+  ): Promise<Blob> => {
+    const response = await fetch(
+      `${API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/report.pdf`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) {
+      throw new ApiError(`${response.status} ${response.statusText}`, response.status);
+    }
+    return response.blob();
+  },
+
+  deleteSession: (sessionId: string, token?: string | null) =>
+    request<void>(
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+      token,
+    ),
 };

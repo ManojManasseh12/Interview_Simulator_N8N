@@ -25,6 +25,10 @@ services:
       LLM_PROVIDER_ORDER: ${LLM_PROVIDER_ORDER:-anthropic,groq,gemini,mistral,nvidia}
       AUTH_DISABLED: "false"
       JWT_SECRET: ${JWT_SECRET:?set a long random JWT_SECRET}
+      # Optional Supabase Auth: set these to verify Supabase tokens instead.
+      SUPABASE_AUTH_URL: ${SUPABASE_AUTH_URL:-}
+      SUPABASE_AUTH_JWKS_URL: ${SUPABASE_AUTH_JWKS_URL:-}
+      SUPABASE_AUTH_ANON_KEY: ${SUPABASE_AUTH_ANON_KEY:-}
       CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       RATE_LIMIT_PER_MINUTE: "30"
     ports:

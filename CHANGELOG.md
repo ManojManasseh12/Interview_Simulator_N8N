@@ -8,6 +8,16 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/) and
 
 ### Added
 
+- Supabase Auth (same pattern as `apifix-ai`): the backend verifies
+  Supabase-issued access tokens against the project's cached JWKS, while the
+  Next.js app signs users in with the anon key. Setting
+  `SUPABASE_AUTH_JWKS_URL` enables verified mode; verified users are mirrored
+  into `public.profiles` and treated as workspace admins.
+- Frontend login / sign-up screen, Google sign-in, header sign-out, bearer
+  token forwarding to the FastAPI client, and a client-side sessions list that
+  refreshes after login.
+- `profiles` table in `backend/sql/schema.sql` and `backend/app/db/profiles.py`
+  for best-effort profile mirroring.
 - Supabase Postgres support for sessions, turns and reports. `DATABASE_URL`
   accepts Supabase's `postgresql://` session-pooler URI; the backend rewrites
   it to the psycopg v3 driver and appends `sslmode=require` when omitted.

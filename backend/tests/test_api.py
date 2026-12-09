@@ -5,32 +5,13 @@ from __future__ import annotations
 import pytest
 
 from app.core.auth import create_access_token
-from tests.api_helpers import ApiHarness, auth_header, build_harness
+from tests.api_helpers import auth_header
 
 SESSION_BODY = {
     "job_title": "Backend Engineer",
     "job_description": "Design APIs, model data in PostgreSQL, debug incidents.",
     "seniority": "mid",
 }
-
-
-@pytest.fixture
-def api_factory():
-    """Build isolated apps; every resource is released at teardown."""
-    created: list[ApiHarness] = []
-
-    def _make(**overrides) -> ApiHarness:
-        harness = build_harness(**overrides)
-        harness.client.__enter__()
-        created.append(harness)
-        return harness
-
-    yield _make
-
-    for harness in created:
-        harness.client.__exit__(None, None, None)
-        harness.engine.close()
-        harness.repository.close()
 
 
 def test_health_reports_backend_and_rules(api_factory):

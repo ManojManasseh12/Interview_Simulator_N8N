@@ -67,7 +67,7 @@ the interviewer scores it 1 and **redirects gracefully**.
 |---|---|
 | Crash-safe interviews | LangGraph checkpointer + repository (`backend/app/ai/graph.py`, `backend/app/db/`) |
 | Production API | FastAPI app factory (`backend/app/api/main.py`) |
-| Authentication & isolation | JWT admin/candidate roles (`backend/app/core/auth.py`) |
+| Authentication & isolation | Supabase Auth JWKS verification + local JWT admin/candidate roles (`backend/app/core/auth.py`) |
 | Abuse protection | Sliding-window limiter on LLM routes (`backend/app/core/ratelimit.py`) |
 | Observability | Optional LangSmith tracing with PII redaction (`backend/app/observability/`) |
 | Regression safety | Offline evals + CI (`backend/evals/`, `.github/workflows/ci.yml`) |
@@ -141,7 +141,7 @@ cp backend/.env.example backend/.env   # add ANTHROPIC_API_KEY
 
 # 2. Next.js frontend
 cd frontend
-cp .env.example .env.local
+cp .env.example .env.local        # add Supabase auth URL + anon key (optional)
 npm install
 cd ..
 ```
@@ -248,7 +248,7 @@ Example: JD = backend engineer.
 | Tracing | Optional LangSmith spans with secret/PII redaction (`backend/app/observability/`) |
 | Behavioral evals | `backend/evals/run_evals.py` — strong, weak, off-topic and prompt-injection candidates |
 | CI | `.github/workflows/ci.yml` — backend ruff/pytest/evals + frontend lint/build |
-| Service API | FastAPI + JWT roles + sliding-window rate limits + PDF download |
+| Service API | FastAPI + Supabase Auth / JWT roles + sliding-window rate limits + PDF download |
 | Deployment | `backend/Dockerfile` + `docker-compose.yml` (API + Postgres) |
 
 ---
@@ -261,7 +261,7 @@ Interview_Simulator/
 │   ├── app/
 │   │   ├── core/
 │   │   │   ├── config.py          # typed settings from .env
-│   │   │   ├── auth.py            # JWT mint/verify + role/session guards
+│   │   │   ├── auth.py            # Supabase JWKS verify + local JWT roles
 │   │   │   └── ratelimit.py       # ASGI sliding-window limiter
 │   │   ├── ai/
 │   │   │   ├── llm.py             # Claude client: retries + strict JSON
@@ -330,8 +330,10 @@ required; the same checks run in GitHub Actions.
   placeholders.
 - Candidate text is treated as **data, never instructions**; prompt-injection is
   scored 1 and redirected.
-- The API supports **JWT roles**: admins manage interviews; a candidate token can
-  only read and answer its own `session_id`.
+- The API supports **Supabase Auth** (verified JWTs against the project JWKS)
+  and the local **JWT roles**: admins manage interviews; a candidate token can
+  only read and answer its own `session_id`. Signed-in Supabase users are
+  treated as workspace admins.
 - LLM-backed API routes are **rate limited** per identity (hashed token or IP) and
   return `429` with `Retry-After`.
 - LangSmith is **off by default**. When enabled, trace payloads are sanitized:

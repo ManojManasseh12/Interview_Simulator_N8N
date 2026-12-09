@@ -47,6 +47,7 @@ def main() -> int:
     print(f"database_url_configured = {settings.database_url_configured}")
     print(f"database                = {describe_database(settings.database_url)}")
     print(f"checkpoint backend      = {settings.langgraph_checkpoint_backend}")
+    print(f"supabase auth           = {'enabled' if settings.auth_enabled else 'disabled'}")
 
     if not settings.database_url_configured:
         print(

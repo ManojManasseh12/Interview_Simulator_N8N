@@ -119,6 +119,13 @@ class Settings(BaseSettings):
         default=True,
         description="Local/demo default. Set AUTH_DISABLED=false in production.",
     )
+    # ── Supabase Auth (optional; same project as DATABASE_URL) ──
+    # When SUPABASE_AUTH_JWKS_URL is set, the API verifies Supabase-issued
+    # access tokens instead of the local HS256 tokens. The anon key is public
+    # and only used by the browser bundle; the backend never sends it.
+    supabase_auth_url: str = ""
+    supabase_auth_anon_key: str = ""
+    supabase_auth_jwks_url: str = ""
     rate_limit_per_minute: int = Field(default=30, ge=0)
     rate_limit_window_seconds: float = Field(default=60.0, gt=0)
     cors_origins: str = (
@@ -230,6 +237,35 @@ class Settings(BaseSettings):
         return self.database_url_effective.replace(
             "postgresql+psycopg://", "postgresql://", 1
         )
+
+    @property
+    def auth_enabled(self) -> bool:
+        """True when Supabase Auth is configured (JWKS verification).
+
+        Setting ``SUPABASE_AUTH_JWKS_URL`` switches the API from local
+        ``AUTH_DISABLED`` behaviour to verified Supabase access tokens. This
+        mirrors ``apifix-ai``: the backend never sees passwords and only
+        checks the JWT signature against the project's public keys. Template
+        values from ``.env.example`` must not switch authentication on.
+        """
+        url = self.supabase_auth_jwks_url.strip()
+        if not url:
+            return False
+        placeholders = ("<ref>", "<project-ref>", "<region>", "YOUR-", "[YOUR-")
+        return not any(marker in url for marker in placeholders)
+
+    @property
+    def auth_issuer(self) -> str:
+        """Expected ``iss`` claim of Supabase Auth access tokens."""
+        base = self.supabase_auth_url.strip().rstrip("/")
+        if not base:
+            # Derive https://<ref>.supabase.co from the JWKS URL when only
+            # that value was configured.
+            jwks = self.supabase_auth_jwks_url.strip()
+            marker = "/auth/v1/"
+            if marker in jwks:
+                base = jwks.split(marker, 1)[0]
+        return f"{base}/auth/v1"
 
     @property
     def cors_origin_list(self) -> list[str]:

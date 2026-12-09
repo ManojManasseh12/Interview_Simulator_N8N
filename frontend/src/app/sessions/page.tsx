@@ -1,20 +1,42 @@
+"use client";
+
 import Link from "next/link";
-import { connection } from "next/server";
+import { useCallback, useEffect, useState } from "react";
 
 import { api, type SessionSummary } from "@/lib/api";
+import { getAccessToken } from "@/lib/supabase";
 
-export const instant = false;
+export default function SessionsPage() {
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
-export default async function SessionsPage() {
-  await connection();
-  let sessions: SessionSummary[] = [];
-  let error: string | null = null;
+  useEffect(() => {
+    let cancelled = false;
 
-  try {
-    sessions = await api.listSessions();
-  } catch (err) {
-    error = err instanceof Error ? err.message : "Unknown error";
-  }
+    async function load() {
+      setError(null);
+      try {
+        const token = await getAccessToken();
+        const data = await api.listSessions(token);
+        if (!cancelled) setSessions(data);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Unknown error");
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const refresh = useCallback(() => {
+    setSessions(null);
+    setReloadKey((key) => key + 1);
+  }, []);
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-16">
@@ -27,12 +49,21 @@ export default async function SessionsPage() {
             Most recent sessions stored by the backend.
           </p>
         </div>
-        <Link
-          href="/"
-          className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-        >
-          Back to overview
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={refresh}
+            className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            Refresh
+          </button>
+          <Link
+            href="/"
+            className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            Back to overview
+          </Link>
+        </div>
       </div>
 
       {error && (
@@ -41,7 +72,11 @@ export default async function SessionsPage() {
         </p>
       )}
 
-      {!error && sessions.length === 0 && (
+      {!error && sessions === null && (
+        <p className="mt-8 text-sm text-zinc-500">Loading sessions…</p>
+      )}
+
+      {!error && sessions?.length === 0 && (
         <div className="mt-8 rounded-xl border border-dashed border-zinc-300 p-10 text-center dark:border-zinc-700">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
             No sessions yet
@@ -53,7 +88,7 @@ export default async function SessionsPage() {
         </div>
       )}
 
-      {sessions.length > 0 && (
+      {sessions && sessions.length > 0 && (
         <div className="mt-8 overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
           <table className="min-w-full divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
             <thead className="bg-zinc-50 dark:bg-zinc-900">

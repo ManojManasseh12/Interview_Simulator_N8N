@@ -19,6 +19,28 @@ from app.core.config import Settings  # noqa: E402
 
 
 @pytest.fixture
+def api_factory():
+    """Build isolated apps; every resource is released at teardown."""
+    from tests.api_helpers import ApiHarness, build_harness
+
+    created: list[ApiHarness] = []
+
+    def _make(**overrides) -> ApiHarness:
+        harness = build_harness(**overrides)
+        harness.client.__enter__()
+        created.append(harness)
+        return harness
+
+    yield _make
+
+    for harness in created:
+        harness.client.__exit__(None, None, None)
+        harness.engine.close()
+        harness.repository.close()
+
+
+
+@pytest.fixture
 def settings() -> Settings:
     return Settings(
         min_turns=8,

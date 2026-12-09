@@ -61,6 +61,12 @@ def main() -> int:
             "Set AUTH_DISABLED=false to enforce them.",
             file=sys.stderr,
         )
+    if settings.auth_enabled:
+        print(
+            "Warning: Supabase Auth is enabled, so the API only accepts "
+            "Supabase-issued tokens. This local token will be rejected.",
+            file=sys.stderr,
+        )
 
     token = create_access_token(
         subject=args.subject.strip(),

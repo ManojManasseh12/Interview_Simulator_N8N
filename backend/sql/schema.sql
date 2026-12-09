@@ -54,3 +54,16 @@ create table if not exists reports (
 alter table sessions enable row level security;
 alter table turns enable row level security;
 alter table reports enable row level security;
+
+-- Mirrored Supabase Auth users (see backend/app/db/profiles.py). The backend
+-- writes these rows after verifying a token; the public client cannot read
+-- other users' profiles because RLS has no policies.
+create table if not exists profiles (
+  user_id varchar(128) primary key,
+  email varchar(320),
+  provider varchar(32),
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now()
+);
+
+alter table profiles enable row level security;

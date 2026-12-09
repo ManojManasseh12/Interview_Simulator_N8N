@@ -1,4 +1,8 @@
+"use client";
+
 import Link from "next/link";
+
+import { useAuth } from "@/components/auth-provider";
 
 const links = [
   { href: "/", label: "Overview" },
@@ -6,9 +10,11 @@ const links = [
 ];
 
 export function SiteHeader() {
+  const { configured, email, signOut } = useAuth();
+
   return (
     <header className="border-b border-zinc-200 bg-white/80 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/80">
-      <div className="mx-auto flex h-16 w-full max-w-5xl items-center justify-between px-6">
+      <div className="mx-auto flex h-16 w-full max-w-5xl items-center justify-between gap-4 px-6">
         <Link href="/" className="flex items-center gap-3">
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-900 text-sm font-bold text-white dark:bg-white dark:text-zinc-900">
             AI
@@ -28,6 +34,24 @@ export function SiteHeader() {
               {link.label}
             </Link>
           ))}
+
+          {configured && email && (
+            <div className="ml-2 flex items-center gap-2 border-l border-zinc-200 pl-3 dark:border-zinc-800">
+              <span
+                className="hidden max-w-[14rem] truncate text-xs text-zinc-500 sm:block"
+                title={email}
+              >
+                {email}
+              </span>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="rounded-md border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                Sign out
+              </button>
+            </div>
+          )}
         </nav>
       </div>
     </header>

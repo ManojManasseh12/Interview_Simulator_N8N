@@ -25,6 +25,11 @@ def health(settings: Settings = Depends(get_app_settings)) -> dict:
         "service": "adaptive-interview-api",
         "database": database,
         "checkpoint": settings.langgraph_checkpoint_backend,
+        "auth": (
+            "supabase"
+            if settings.auth_enabled
+            else ("disabled" if settings.auth_disabled else "jwt")
+        ),
         "auth_disabled": settings.auth_disabled,
         "langsmith": {
             "enabled": settings.langsmith_enabled,
