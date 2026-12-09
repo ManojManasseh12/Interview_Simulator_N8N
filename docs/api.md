@@ -161,18 +161,36 @@ Exceeding the limit returns `429` with a `Retry-After` header:
 The limiter is per process. Behind multiple workers, also enforce limits at the
 edge (load balancer, Cloudflare, or your platform's gateway).
 
-## Using it from Streamlit
+## Using it from the frontend
+
+The Next.js app in `frontend/` calls this API directly. Set
+`NEXT_PUBLIC_API_BASE_URL` (see `frontend/.env.example`) and start both apps:
+
+```bash
+# Terminal 1
+cd backend
+../.venv/bin/python -m uvicorn app.api.main:create_app --factory --port 8000
+
+# Terminal 2
+cd frontend
+npm run dev
+```
+
+When `AUTH_DISABLED=false`, mint a token and send it as a bearer header:
+
+```bash
+cd backend
+../.venv/bin/python scripts/mint_token.py --subject demo --role admin
+```
+
+The legacy Streamlit UI still works through
+`backend/app/services/api_client.py`:
 
 ```bash
 export INTERVIEW_BACKEND=api
 export API_BASE_URL=http://localhost:8000
-# Only needed when AUTH_DISABLED=false:
-export API_TOKEN="$(python scripts/mint_token.py --subject demo --role admin)"
-streamlit run app.py
+streamlit run legacy/streamlit/app.py
 ```
-
-The UI creates sessions, submits answers, and fetches the report + PDF through
-`app/services/api_client.py`.
 
 ## Persistence model
 

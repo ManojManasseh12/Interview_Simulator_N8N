@@ -14,7 +14,7 @@ services:
       retries: 10
 
   api:
-    build: .
+    build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://interview:interview@db:5432/interviews
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
@@ -22,7 +22,7 @@ services:
       LLM_PROVIDER_ORDER: ${LLM_PROVIDER_ORDER:-anthropic,groq,gemini,mistral,nvidia}
       AUTH_DISABLED: "false"
       JWT_SECRET: ${JWT_SECRET:?set a long random JWT_SECRET}
-      CORS_ORIGINS: http://localhost:8501
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       RATE_LIMIT_PER_MINUTE: "30"
     ports:
       - "8000:8000"

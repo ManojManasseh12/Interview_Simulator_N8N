@@ -4,18 +4,20 @@
 
 | Component | Responsibility |
 |---|---|
-| `app/core/config.py` | Typed settings from environment / `.env` |
-| `app/ai/llm.py` | Claude transport: retries, timeout, strict JSON extraction, one repair retry |
-| `app/ai/schemas.py` | Pydantic contracts for setup, turns, state, report |
-| `app/ai/prompts.py` | Loads and renders the versioned prompt templates |
-| `app/ai/rules.py` | Hard product rules applied after Claude’s judgment |
-| `app/ai/interviewer.py` | The adaptive loop (LLM-inference core) |
-| `app/ai/report.py` | Deterministic scoring + Claude-written summary |
-| `app/services/pdf.py` | PDF rendering with fpdf2 |
-| `app/services/n8n_client.py` | Typed webhook client for n8n Cloud |
-| `app/ui/streamlit_app.py` | Chat UI, why-notes, report + PDF download |
-| `n8n/workflow_a_setup.json` | Form Trigger → competencies → session store |
-| `n8n/workflow_b_turn.json` | Turn webhook → evaluate → rules → next question |
+| `backend/app/core/config.py` | Typed settings from environment / `.env` |
+| `backend/app/ai/llm.py` | Claude transport: retries, timeout, strict JSON extraction, one repair retry |
+| `backend/app/ai/schemas.py` | Pydantic contracts for setup, turns, state, report |
+| `backend/app/ai/prompts.py` | Loads and renders the versioned prompt templates |
+| `backend/app/ai/rules.py` | Hard product rules applied after Claude’s judgment |
+| `backend/app/ai/interviewer.py` | The adaptive loop (LLM-inference core) |
+| `backend/app/ai/report.py` | Deterministic scoring + Claude-written summary |
+| `backend/app/services/pdf.py` | PDF rendering with fpdf2 |
+| `backend/app/services/n8n_client.py` | Typed webhook client for n8n Cloud |
+| `backend/app/ui/streamlit_app.py` | Legacy Streamlit chat UI (deprecated) |
+| `frontend/src/app/` | Next.js App Router pages (overview, sessions) |
+| `frontend/src/lib/api.ts` | Typed FastAPI client used by the Next.js app |
+| `backend/n8n/workflow_a_setup.json` | Form Trigger → competencies → session store |
+| `backend/n8n/workflow_b_turn.json` | Turn webhook → evaluate → rules → next question |
 
 ## Setup flow (Workflow A)
 
@@ -35,7 +37,7 @@ Form completion (candidate link ?session=ID)
 ```
 
 A second entry point, `GET /webhook/interview-session?session_id=…`, reads the
-row back and returns the session JSON so Streamlit can start the interview.
+row back and returns the session JSON so a UI can start the interview.
 
 ## Turn flow (Workflow B)
 

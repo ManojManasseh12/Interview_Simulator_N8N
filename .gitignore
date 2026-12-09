@@ -8,6 +8,13 @@ env/
 build/
 dist/
 
+# ── Node / Next.js ────────────────────────────────────────
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
 # ── Secrets / environment ─────────────────────────────────
 .env
 .env.*

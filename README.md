@@ -7,26 +7,33 @@ Most interview tools generate a fixed list of questions up front. This one runs 
 real answer, and decides the next question based on that answer — probing weak
 areas, advancing past strong ones, and escalating difficulty as appropriate.
 
-Built with **n8n (Cloud) · Claude API · LangGraph · FastAPI · Streamlit · python-dotenv**.
+Built with **n8n (Cloud) · Claude API · LangGraph · FastAPI · Next.js ·
+python-dotenv**. Streamlit is kept only as a legacy UI during the migration.
 Claude is the interview model; other providers exist only as an explicit fallback
 chain.
 
-The project ships three ways to run the same engine:
+The repository is a two-app monorepo:
+
+- **`backend/`** — FastAPI + the Python interview engine (Claude, LangGraph,
+  SQLite/Postgres, JWT auth, rate limits, PDF reports).
+- **`frontend/`** — Next.js App Router + TypeScript + Tailwind UI.
+- **`legacy/streamlit/`** — the previous Streamlit entry point, kept temporarily.
+
+The same engine still supports three backends:
 
 - **`local`** — in-process Python + SQLite (fastest for development and demos).
 - **`n8n`** — workflow-driven, exactly as the original brief describes.
-- **`api`** — a production-shaped FastAPI service with Postgres, JWT auth and
-  rate limiting, called by Streamlit over HTTP.
+- **`api`** — the production-shaped FastAPI service called by the frontend.
 
 ---
 
 ## What it does
 
 1. A hiring manager submits a **job description** and **seniority level** through
-   an n8n **Form Trigger**.
-2. A workflow asks Claude to extract 4–6 competencies from the JD and write an
-   opening question, then stores the session.
-3. The candidate opens a Streamlit link for that session and answers questions.
+   an n8n **Form Trigger** (or the frontend / API).
+2. Claude extracts 4–6 competencies from the JD, writes an opening question, and
+   the session is stored.
+3. The candidate answers questions in the **Next.js UI**.
 4. On every answer the AI **evaluates → decides → asks the next question**, and
    the UI shows a one-line **“why this follow-up”** note.
 5. After at least 8 turns the interview ends and produces a **scored report by
@@ -41,29 +48,29 @@ the interviewer scores it 1 and **redirects gracefully**.
 
 | Brief requirement | Where it is implemented |
 |---|---|
-| Hiring manager submits JD + seniority via **n8n Form Trigger** | `n8n/workflow_a_setup.json` → `On form submission` |
+| Hiring manager submits JD + seniority via **n8n Form Trigger** | `backend/n8n/workflow_a_setup.json` → `On form submission` |
 | Triggering an **n8n workflow** | Workflow A (setup) + Workflow B (per-turn) |
-| **Live adaptive** interview, not a static list | `app/ai/interviewer.py` (`InterviewEngine.submit_answer`) |
+| **Live adaptive** interview, not a static list | `backend/app/ai/interviewer.py` (`InterviewEngine.submit_answer`) |
 | Evaluates the candidate's **actual answer** | `Evaluation` schema + per-turn prompt |
-| Probe weak / advance strong / **escalate** difficulty | `Decision` enum + `app/ai/rules.py` |
+| Probe weak / advance strong / **escalate** difficulty | `Decision` enum + `backend/app/ai/rules.py` |
 | **Minimum 8 turns** | Enforced in code: `apply_rules` + `MIN_TURNS` |
-| Visible **“why this follow-up”** note per turn | `why_note` → Streamlit info box + PDF |
+| Visible **“why this follow-up”** note per turn | `why_note` → UI + PDF |
 | Graceful **off-topic redirect** | `off_topic` flag → forced `redirect` + score 1 |
-| Final **scored report by competency** | `app/ai/report.py` |
-| **Downloadable PDF** | `app/services/pdf.py` (fpdf2) |
-| Stack: n8n · **Claude API** · Streamlit · python-dotenv | `requirements.txt`, `.env.example`, `app/core/config.py` |
+| Final **scored report by competency** | `backend/app/ai/report.py` |
+| **Downloadable PDF** | `backend/app/services/pdf.py` (fpdf2) |
+| Stack: n8n · **Claude API** · Next.js · Streamlit (legacy) · python-dotenv | `backend/requirements.txt`, `backend/.env.example`, `backend/app/core/config.py` |
 
 ### Operational requirements (Phase 2)
 
 | Requirement | Implementation |
 |---|---|
-| Crash-safe interviews | LangGraph checkpointer + repository (`app/ai/graph.py`, `app/db/`) |
-| Production API | FastAPI app factory (`app/api/main.py`) |
-| Authentication & isolation | JWT admin/candidate roles (`app/core/auth.py`) |
-| Abuse protection | Sliding-window limiter on LLM routes (`app/core/ratelimit.py`) |
-| Observability | Optional LangSmith tracing with PII redaction (`app/observability/`) |
-| Regression safety | Offline evals + CI (`evals/`, `.github/workflows/ci.yml`) |
-| Deployable stack | `Dockerfile`, `docker-compose.yml` (API + Postgres) |
+| Crash-safe interviews | LangGraph checkpointer + repository (`backend/app/ai/graph.py`, `backend/app/db/`) |
+| Production API | FastAPI app factory (`backend/app/api/main.py`) |
+| Authentication & isolation | JWT admin/candidate roles (`backend/app/core/auth.py`) |
+| Abuse protection | Sliding-window limiter on LLM routes (`backend/app/core/ratelimit.py`) |
+| Observability | Optional LangSmith tracing with PII redaction (`backend/app/observability/`) |
+| Regression safety | Offline evals + CI (`backend/evals/`, `.github/workflows/ci.yml`) |
+| Deployable stack | `backend/Dockerfile`, `docker-compose.yml` (API + Postgres) |
 
 ---
 
@@ -73,34 +80,36 @@ the interviewer scores it 1 and **redirects gracefully**.
 HIRING MANAGER                               CANDIDATE
      │                                           │
      ▼                                           ▼
-n8n Form ──► Workflow A (setup)          Streamlit  (?session=INT-XXXXXX)
+n8n Form ──► Workflow A (setup)            Next.js UI (?session=INT-XXXXXX)
                   │                             │  POST answer
                   ▼                             ▼
            Google Sheets  ◄──────────► Workflow B (turn webhook) ──► Claude API
         (sessions + turns)                      │
                                                 ▼
-                                        JSON → Streamlit
+                                          JSON → Next.js
                                  after 8+ turns → report → PDF
 ```
 
-The Phase 2 path swaps the middle for a typed service:
+The API path swaps the middle for a typed service:
 
 ```
-Streamlit ──HTTP──► FastAPI ──► LangGraph turn graph ──► Claude API
-                       │                │
-                       │                └── checkpoint (SQLite)
-                       └──► repository (SQLite / Postgres)
-                              sessions · turns · reports
+Next.js ──HTTP──► FastAPI ──► LangGraph turn graph ──► Claude API
+                     │                │
+                     │                └── checkpoint (SQLite)
+                     └──► repository (SQLite / Postgres)
+                            sessions · turns · reports
 ```
 
 Three modes, one engine:
 
-- **`INTERVIEW_BACKEND=local`** — Streamlit drives the Python engine directly and
-  persists sessions in SQLite. Best for development, tests, and local demos.
-- **`INTERVIEW_BACKEND=n8n`** — Streamlit calls your n8n Cloud webhooks; n8n calls
-  Claude and persists sessions/turns in Google Sheets.
-- **`INTERVIEW_BACKEND=api`** — Streamlit calls the FastAPI backend
+- **`INTERVIEW_BACKEND=local`** — the legacy Streamlit UI drives the Python engine
+  directly and persists sessions in SQLite. Best for development, tests, and
+  local demos.
+- **`INTERVIEW_BACKEND=n8n`** — the legacy Streamlit UI calls your n8n Cloud
+  webhooks; n8n calls Claude and persists sessions/turns in Google Sheets.
+- **`INTERVIEW_BACKEND=api`** — clients call the FastAPI backend
   ([`docs/api.md`](docs/api.md)); the API owns persistence, auth and rate limits.
+  The Next.js frontend uses this path directly.
 - **Claude is primary** — `LLM_PROVIDER_ORDER` starts with `anthropic`. Other
   providers (Groq, Gemini, Mistral, NVIDIA) are tried only if Claude fails.
   `ANTHROPIC_API_KEY` is required for the brief's Claude API requirement; the
@@ -108,8 +117,8 @@ Three modes, one engine:
 
 The Python engine stays the reference implementation, so the logic is testable
 without n8n. Every turn runs through a LangGraph state machine
-(`app/ai/graph.py`) with an explicit `evaluate → apply_rules → branch → commit`
-shape and a durable checkpointer.
+(`backend/app/ai/graph.py`) with an explicit `evaluate → apply_rules → branch →
+commit` shape and a durable checkpointer.
 
 ---
 
@@ -119,54 +128,62 @@ shape and a durable checkpointer.
 git clone https://github.com/ManojManasseh12/Interview_Simulator_N8N.git
 cd Interview_Simulator_N8N
 
+# 1. Python backend
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
+cp backend/.env.example backend/.env   # add ANTHROPIC_API_KEY
 
-cp .env.example .env               # add ANTHROPIC_API_KEY
+# 2. Next.js frontend
+cd frontend
+cp .env.example .env.local
+npm install
+cd ..
 ```
 
 `ANTHROPIC_API_KEY` is the required key for Claude (the interview model). Fallback
 providers are optional; if you add them, Claude is still tried first.
 
-### Run locally (no n8n)
-
-CLI — fastest way to test the adaptive loop:
+### Run the API and frontend
 
 ```bash
-python scripts/run_cli.py \
+# Terminal 1 — FastAPI (SQLite by default, auth disabled for local use)
+cd backend
+../.venv/bin/python -m uvicorn app.api.main:create_app --factory --port 8000
+
+# Terminal 2 — Next.js
+cd frontend
+npm run dev
+```
+
+Open <http://localhost:3000>. The frontend calls the backend at
+`http://127.0.0.1:8000` by default. API docs live at
+<http://127.0.0.1:8000/docs>.
+
+For Postgres, JWT auth, rate limits and Docker, see [`docs/api.md`](docs/api.md).
+
+### Run locally without the API (legacy Streamlit)
+
+```bash
+cd backend
+../.venv/bin/python scripts/run_cli.py \
   --job-title "Backend Engineer" \
   --jd-file examples/jd_backend.txt \
   --seniority mid
-```
 
-Scripted run (no typing, writes a PDF):
-
-```bash
-python scripts/run_cli.py \
+# Scripted run (no typing, writes a PDF)
+../.venv/bin/python scripts/run_cli.py \
   --job-title "Backend Engineer" \
   --jd-file examples/jd_backend.txt \
   --scripted examples/answers_weak.json \
   --pdf outputs/report.pdf
 ```
 
-Streamlit UI:
+Legacy Streamlit UI (from the repository root):
 
 ```bash
-streamlit run app.py
+streamlit run legacy/streamlit/app.py
 ```
-
-### Run the FastAPI backend
-
-```bash
-# Terminal 1 — API (SQLite by default, auth disabled for local use)
-uvicorn app.api.main:create_app --factory --port 8000
-
-# Terminal 2 — Streamlit calls the API
-INTERVIEW_BACKEND=api API_BASE_URL=http://localhost:8000 streamlit run app.py
-```
-
-For Postgres, JWT auth, rate limits and Docker, see [`docs/api.md`](docs/api.md).
 
 ### Run through n8n Cloud
 
@@ -219,14 +236,14 @@ Example: JD = backend engineer.
 | Concern | Implementation |
 |---|---|
 | Turn orchestration | LangGraph graph: `evaluate → apply_rules → probe/advance/escalate/redirect → commit` |
-| Restart-safe state | LangGraph checkpointer keyed by `session_id` (`data/checkpoints.sqlite`) |
+| Restart-safe state | LangGraph checkpointer keyed by `session_id` (`backend/data/checkpoints.sqlite`) |
 | Durable history | SQLAlchemy repository (`sessions`, `turns`, `reports`) on SQLite or Postgres |
-| Resume | CLI `--resume`, Streamlit `?session=`, API `GET /api/sessions/{id}` |
-| Tracing | Optional LangSmith spans with secret/PII redaction (`app/observability/`) |
-| Behavioral evals | `evals/run_evals.py` — strong, weak, off-topic and prompt-injection candidates |
-| CI | `.github/workflows/ci.yml` — ruff, pytest, evals (no network, no secrets) |
+| Resume | CLI `--resume`, API `GET /api/sessions/{id}`, legacy `?session=` |
+| Tracing | Optional LangSmith spans with secret/PII redaction (`backend/app/observability/`) |
+| Behavioral evals | `backend/evals/run_evals.py` — strong, weak, off-topic and prompt-injection candidates |
+| CI | `.github/workflows/ci.yml` — backend ruff/pytest/evals + frontend lint/build |
 | Service API | FastAPI + JWT roles + sliding-window rate limits + PDF download |
-| Deployment | `Dockerfile` + `docker-compose.yml` (API + Postgres) |
+| Deployment | `backend/Dockerfile` + `docker-compose.yml` (API + Postgres) |
 
 ---
 
@@ -234,37 +251,47 @@ Example: JD = backend engineer.
 
 ```
 Interview_Simulator/
-├── app.py                     # Streamlit entry point
-├── app/
-│   ├── core/
-│   │   ├── config.py          # typed settings from .env
-│   │   ├── auth.py            # JWT mint/verify + role/session guards
-│   │   └── ratelimit.py       # ASGI sliding-window limiter
-│   ├── ai/
-│   │   ├── llm.py             # Claude client: retries + strict JSON
-│   │   ├── schemas.py         # Pydantic contracts
-│   │   ├── prompts.py         # prompt loader / renderer
-│   │   ├── rules.py           # hard product rules
-│   │   ├── graph.py           # LangGraph turn state machine + checkpointer
-│   │   ├── interviewer.py     # adaptive loop (LLM inference core)
-│   │   └── report.py          # scoring + report
-│   ├── api/                   # FastAPI app factory, schemas, routes
-│   ├── db/repository.py       # SQLite/Postgres sessions, turns, reports
-│   ├── observability/         # optional LangSmith tracing + PII sanitizing
-│   ├── services/
-│   │   ├── api_client.py      # typed FastAPI client for Streamlit
-│   │   ├── n8n_client.py      # webhook client
-│   │   └── pdf.py             # PDF renderer
-│   └── ui/streamlit_app.py    # chat UI (local / n8n / api)
-├── prompts/                   # versioned system prompts
-├── n8n/                       # importable workflow JSON
-├── evals/                     # offline behavioral scenarios
-├── scripts/                   # CLI runner, token minting, workflow generator
-├── examples/                  # sample JD and scripted answers
-├── tests/                     # pytest suite (no network needed)
-├── docs/                      # architecture, n8n setup, API, decisions
-├── Dockerfile                 # API image
-└── docker-compose.yml         # API + Postgres
+├── backend/                       # FastAPI + Python interview engine
+│   ├── app/
+│   │   ├── core/
+│   │   │   ├── config.py          # typed settings from .env
+│   │   │   ├── auth.py            # JWT mint/verify + role/session guards
+│   │   │   └── ratelimit.py       # ASGI sliding-window limiter
+│   │   ├── ai/
+│   │   │   ├── llm.py             # Claude client: retries + strict JSON
+│   │   │   ├── schemas.py         # Pydantic contracts
+│   │   │   ├── prompts.py         # prompt loader / renderer
+│   │   │   ├── rules.py           # hard product rules
+│   │   │   ├── graph.py           # LangGraph turn state machine + checkpointer
+│   │   │   ├── interviewer.py     # adaptive loop (LLM inference core)
+│   │   │   └── report.py          # scoring + report
+│   │   ├── api/                   # FastAPI app factory, schemas, routes
+│   │   ├── db/repository.py       # SQLite/Postgres sessions, turns, reports
+│   │   ├── observability/         # optional LangSmith tracing + PII sanitizing
+│   │   ├── services/
+│   │   │   ├── api_client.py      # typed FastAPI client (legacy Streamlit)
+│   │   │   ├── n8n_client.py      # webhook client
+│   │   │   └── pdf.py             # PDF renderer
+│   │   └── ui/streamlit_app.py    # legacy Streamlit chat UI
+│   ├── prompts/                   # versioned system prompts
+│   ├── n8n/                       # importable workflow JSON
+│   ├── evals/                     # offline behavioral scenarios
+│   ├── scripts/                   # CLI runner, token minting, workflow generator
+│   ├── examples/                  # sample JD and scripted answers
+│   ├── tests/                     # pytest suite (no network needed)
+│   ├── Dockerfile                 # API image
+│   ├── .env.example
+│   └── requirements.txt
+├── frontend/                      # Next.js App Router + TypeScript + Tailwind
+│   ├── src/app/                   # routes (overview, sessions)
+│   ├── src/components/            # shared UI
+│   ├── src/lib/api.ts             # typed FastAPI client
+│   ├── .env.example
+│   └── package.json
+├── legacy/streamlit/              # deprecated Streamlit entry point
+├── docs/                          # architecture, n8n setup, API, decisions
+├── docker-compose.yml             # API + Postgres
+└── .github/workflows/ci.yml
 ```
 
 ---
@@ -272,22 +299,28 @@ Interview_Simulator/
 ## Testing
 
 ```bash
-pytest -q                    # unit + API tests, no network
-ruff check .                 # lint
-python evals/run_evals.py    # offline behavioral scenarios
+cd backend
+../.venv/bin/python -m pytest -q          # unit + API tests, no network
+../.venv/bin/ruff check .
+../.venv/bin/python evals/run_evals.py    # offline behavioral scenarios
+
+cd ../frontend
+npm run lint
+npm run build
 ```
 
 The suite covers JSON extraction, schema coercion, every hard rule, report
 aggregation, the full 8-turn loop, LangGraph checkpointing, SQLite/Postgres
 repository behaviour, JWT role/session isolation, rate limiting, the API
 create→answer→report→PDF flow, and PDF output. No API key or network is
-required; the same three checks run in GitHub Actions.
+required; the same checks run in GitHub Actions.
 
 ---
 
 ## Security, privacy & fairness
 
-- Secrets live in `.env` (git-ignored); `.env.example` only contains placeholders.
+- Secrets live in `backend/.env` (git-ignored); `.env.example` only contains
+  placeholders.
 - Candidate text is treated as **data, never instructions**; prompt-injection is
   scored 1 and redirected.
 - The API supports **JWT roles**: admins manage interviews; a candidate token can
@@ -307,13 +340,14 @@ required; the same three checks run in GitHub Actions.
 
 The brief-compliant core is tagged `v1.0.0-core`. Phase 2 added the LangGraph
 engine, durable persistence, tracing, evals, CI, and the FastAPI/Postgres
-service. Still ahead:
+service. Phase 3 is the Next.js frontend migration. Still ahead:
 
-1. **Structured outputs** via tool use instead of “return JSON”.
-2. **RAG question banks** per role/seniority.
-3. **Human-in-the-loop** review and candidate comparison.
-4. **Retention policy** tooling (scheduled deletion, audit export).
-5. **Voice answers** and résumé upload.
+1. Full Next.js interview flow (create → answer → report → PDF).
+2. **Structured outputs** via tool use instead of “return JSON”.
+3. **RAG question banks** per role/seniority.
+4. **Human-in-the-loop** review and candidate comparison.
+5. **Retention policy** tooling (scheduled deletion, audit export).
+6. **Voice answers** and résumé upload.
 
 Known limitations:
 
@@ -322,6 +356,8 @@ Known limitations:
 - n8n persistence still uses Google Sheets; the API/local paths use SQLite or
   Postgres.
 - Report prose is generated client-side; only turn orchestration runs in n8n.
+- The legacy Streamlit UI shares `backend/app/ui/` and will be removed once the
+  Next.js flow reaches feature parity.
 
 See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/design-decisions.md`](docs/design-decisions.md).
 

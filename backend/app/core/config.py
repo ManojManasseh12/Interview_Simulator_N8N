@@ -99,7 +99,10 @@ class Settings(BaseSettings):
     )
     rate_limit_per_minute: int = Field(default=30, ge=0)
     rate_limit_window_seconds: float = Field(default=60.0, gt=0)
-    cors_origins: str = "http://localhost:8501"
+    cors_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:8501,http://127.0.0.1:8501"
+    )
 
     # ── Derived helpers ───────────────────────────────────────
     @model_validator(mode="after")

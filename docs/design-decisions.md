@@ -6,7 +6,7 @@ Short notes on the choices a reviewer is likely to ask about.
 
 The brief requires the n8n Form Trigger to start the workflow, so a live demo must
 run through n8n. But n8n workflows are hard to unit-test and slow to iterate on.
-Keeping the same loop in `app/ai/interviewer.py` means:
+Keeping the same loop in `backend/app/ai/interviewer.py` means:
 
 - the decision logic is testable in milliseconds with a fake Claude client;
 - the prompts can be tuned from a terminal before touching n8n;

@@ -41,7 +41,7 @@ ID from its URL: `https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit`.
 
 ## 3. Import Workflow A (setup)
 
-1. In n8n: **Workflows → Import from File** → `n8n/workflow_a_setup.json`.
+1. In n8n: **Workflows → Import from File** → `backend/n8n/workflow_a_setup.json`.
 2. Open **Claude: extract competencies** → select the `Anthropic API` credential.
 3. Open **Append session** → select your spreadsheet and the `sessions` tab.
 4. Open **Read session by id** → select the same spreadsheet/tab.
@@ -63,7 +63,7 @@ GET https://YOUR-INSTANCE.app.n8n.cloud/webhook/interview-session?session_id=INT
 
 ## 4. Import Workflow B (turn)
 
-1. **Import from File** → `n8n/workflow_b_turn.json`.
+1. **Import from File** → `backend/n8n/workflow_b_turn.json`.
 2. Select the Anthropic credential on **Claude: evaluate answer**.
 3. Open **Read session by id** → your spreadsheet, `sessions` tab.
 4. Open **Append turn** → your spreadsheet, `turns` tab.
@@ -82,7 +82,7 @@ POST https://YOUR-INSTANCE.app.n8n.cloud/webhook/interview-turn
 
 ## 5. Configure the app
 
-In `.env`:
+In `backend/.env`:
 
 ```dotenv
 INTERVIEW_BACKEND=n8n
@@ -90,13 +90,15 @@ N8N_BASE_URL=https://YOUR-INSTANCE.app.n8n.cloud
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Restart Streamlit:
+The Next.js frontend talks to the FastAPI backend, so `INTERVIEW_BACKEND` only
+affects the legacy Streamlit UI. To use the n8n path end-to-end, restart the
+legacy UI:
 
 ```bash
-streamlit run app.py
+streamlit run legacy/streamlit/app.py
 ```
 
-The app now shows a **Load an interview** screen. Opening a link like
+It now shows a **Load an interview** screen. Opening a link like
 `http://localhost:8501/?session=INT-AB12CD` fetches the session from n8n and
 starts the interview. Each answer is sent to Workflow B.
 
@@ -149,9 +151,9 @@ Expected response shape:
 - [ ] `sessions` and `turns` tabs with exact headers
 - [ ] Workflow A imported, credential + sheet selected, **active**
 - [ ] Workflow B imported, credential + sheet selected, **active**
-- [ ] `.env` has `INTERVIEW_BACKEND=n8n` and `N8N_BASE_URL`
+- [ ] `backend/.env` has `INTERVIEW_BACKEND=n8n` and `N8N_BASE_URL`
 - [ ] Form submission creates a row and shows the candidate link
-- [ ] `?session=INT-...` loads in Streamlit
+- [ ] `?session=INT-...` loads in the Next.js app or legacy Streamlit
 - [ ] An answer produces a row in `turns` and a next question
 - [ ] Turn 8+ returns `interview_complete: true`
 
