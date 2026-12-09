@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from app.ai.llm import LLMClient, LLMError
@@ -95,6 +97,112 @@ def test_requires_at_least_one_provider_key(monkeypatch):
 
     with pytest.raises(RuntimeError, match="No LLM provider API key"):
         LLMClient(settings)
+
+
+class FakeTextBlock:
+    type = "text"
+
+    def __init__(self, text: str):
+        self.text = text
+
+
+class FakeAnthropicResponse:
+    def __init__(self, text: str):
+        self.content = [FakeTextBlock(text)]
+
+
+def _signature_with(names: set[str]) -> inspect.Signature:
+    return inspect.Signature(
+        [
+            inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY)
+            for name in sorted(names)
+        ]
+    )
+
+
+class FakeMessages:
+    """Minimal stand-in for ``anthropic.resources.messages.Messages``.
+
+    ``accepts_temperature`` controls the simulated SDK signature. SDK 2.x
+    dropped the ``temperature`` keyword, SDK 1.x accepted it.
+    ``signature_available=False`` simulates an object that cannot be
+    introspected, forcing the defensive fallback.
+    """
+
+    def __init__(self, accepts_temperature: bool, signature_available: bool = True):
+        self.calls: list[dict] = []
+
+        def create(**kwargs):
+            self.calls.append(kwargs)
+            return FakeAnthropicResponse('{"ok": true}')
+
+        if not signature_available:
+            create.__signature__ = "not a signature"
+        else:
+            names = {"model", "system", "messages", "max_tokens"}
+            if accepts_temperature:
+                names.add("temperature")
+            create.__signature__ = _signature_with(names)
+
+        self.create = create
+
+
+class FakeAnthropicClient:
+    def __init__(self, messages: FakeMessages):
+        self.messages = messages
+
+
+def test_anthropic_sdk_v2_without_temperature_signature(monkeypatch):
+    """Anthropic SDK 2.x removed ``temperature`` from ``messages.create``."""
+    messages = FakeMessages(accepts_temperature=False)
+    client = LLMClient(
+        Settings(anthropic_api_key="test-key", llm_provider_order="anthropic"),
+        client=FakeAnthropicClient(messages),
+    )
+
+    assert client.json_object(
+        system="Return JSON.",
+        messages=[{"role": "user", "content": "ping"}],
+        temperature=0.4,
+    ) == {"ok": True}
+
+    assert len(messages.calls) == 1
+    assert "temperature" not in messages.calls[0]
+    assert messages.calls[0]["max_tokens"] > 0
+
+
+def test_anthropic_sdk_v1_still_receives_temperature():
+    """Older SDKs expose ``temperature`` and must still receive it."""
+    messages = FakeMessages(accepts_temperature=True)
+    client = LLMClient(
+        Settings(anthropic_api_key="test-key", llm_provider_order="anthropic"),
+        client=FakeAnthropicClient(messages),
+    )
+
+    assert client.json_object(
+        system="Return JSON.",
+        messages=[{"role": "user", "content": "ping"}],
+        temperature=0.4,
+    ) == {"ok": True}
+
+    assert messages.calls[0]["temperature"] == 0.4
+
+
+def test_anthropic_uninspectable_signature_omits_temperature():
+    """If introspection fails, omit ``temperature`` rather than crash."""
+    messages = FakeMessages(accepts_temperature=False, signature_available=False)
+    client = LLMClient(
+        Settings(anthropic_api_key="test-key", llm_provider_order="anthropic"),
+        client=FakeAnthropicClient(messages),
+    )
+
+    assert client.json_object(
+        system="Return JSON.",
+        messages=[{"role": "user", "content": "ping"}],
+        temperature=0.4,
+    ) == {"ok": True}
+
+    assert "temperature" not in messages.calls[0]
 
 
 def test_all_provider_failures_are_reported_without_api_keys(monkeypatch):

@@ -10,6 +10,7 @@ No interview logic lives here — only transport + parsing.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import time
@@ -178,13 +179,24 @@ class LLMClient:
         last_error: Exception | None = None
         for attempt in range(1, self.max_attempts + 1):
             try:
-                response = self._client.messages.create(
-                    model=model,
-                    system=system,
-                    messages=list(messages),
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                )
+                # Anthropic SDK v2 removed ``temperature`` from the typed
+                # ``messages.create`` signature. Introspect instead of assuming:
+                # older SDKs accept it, newer ones do not. Omitting it is safe
+                # and avoids a TypeError on SDK upgrades.
+                create = self._client.messages.create
+                try:
+                    supported = inspect.signature(create).parameters
+                except (TypeError, ValueError):
+                    supported = {}
+                kwargs: dict[str, Any] = {
+                    "model": model,
+                    "system": system,
+                    "messages": list(messages),
+                    "max_tokens": max_tokens,
+                }
+                if "temperature" in supported:
+                    kwargs["temperature"] = temperature
+                response = create(**kwargs)
                 return "".join(
                     block.text for block in response.content if getattr(block, "type", "") == "text"
                 ).strip()
@@ -201,7 +213,8 @@ class LLMClient:
                 )
                 time.sleep(delay)
             except anthropic.APIStatusError as exc:
-                raise LLMError(f"API returned HTTP {exc.status_code}") from exc
+                detail = getattr(exc, "message", None) or str(exc)
+                raise LLMError(f"API returned HTTP {exc.status_code}: {detail}") from exc
         error_type = type(last_error).__name__ if last_error else "unknown error"
         raise LLMError(
             f"request failed after {self.max_attempts} attempts ({error_type})"
