@@ -6,6 +6,7 @@ import { useAuth } from "@/components/auth-provider";
 
 const links = [
   { href: "/", label: "Overview" },
+  { href: "/interviews/new", label: "New interview" },
   { href: "/sessions", label: "Sessions" },
 ];
 

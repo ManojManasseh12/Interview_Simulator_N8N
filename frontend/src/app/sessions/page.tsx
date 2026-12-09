@@ -50,6 +50,12 @@ export default function SessionsPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Link
+            href="/interviews/new"
+            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          >
+            New interview
+          </Link>
           <button
             type="button"
             onClick={refresh}
@@ -82,9 +88,15 @@ export default function SessionsPage() {
             No sessions yet
           </p>
           <p className="mt-2 text-sm text-zinc-500">
-            Create one from the API docs, the n8n form, or the legacy Streamlit
-            UI.
+            Fill in a role brief and the simulator will start the first
+            question.
           </p>
+          <Link
+            href="/interviews/new"
+            className="mt-4 inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          >
+            Create your first interview
+          </Link>
         </div>
       )}
 
@@ -108,11 +120,21 @@ export default function SessionsPage() {
             <tbody className="divide-y divide-zinc-200 bg-white dark:divide-zinc-800 dark:bg-zinc-950">
               {sessions.map((session) => (
                 <tr key={session.session_id}>
-                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                    {session.session_id}
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs">
+                    <Link
+                      href={`/interviews/${encodeURIComponent(session.session_id)}`}
+                      className="text-zinc-900 underline decoration-zinc-300 underline-offset-4 transition-colors hover:decoration-zinc-500 dark:text-zinc-100 dark:decoration-zinc-700 dark:hover:decoration-zinc-400"
+                    >
+                      {session.session_id}
+                    </Link>
                   </td>
-                  <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
-                    {session.job_title}
+                  <td className="px-4 py-3">
+                    <Link
+                      href={`/interviews/${encodeURIComponent(session.session_id)}`}
+                      className="text-zinc-700 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                    >
+                      {session.job_title}
+                    </Link>
                   </td>
                   <td className="px-4 py-3 capitalize text-zinc-700 dark:text-zinc-300">
                     {session.seniority}

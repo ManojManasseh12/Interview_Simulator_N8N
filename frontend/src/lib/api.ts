@@ -91,9 +91,69 @@ export interface AnswerCreate {
   answer: string;
 }
 
+export interface Competency {
+  name: string;
+  weight: number;
+}
+
+export interface SessionSetup {
+  session_id: string;
+  job_title: string;
+  job_description: string;
+  seniority: Seniority;
+  competencies: Competency[];
+  first_question: string;
+  status: string;
+}
+
+export type Decision = "probe" | "advance" | "escalate" | "redirect";
+
+export interface TurnLog {
+  turn_number: number;
+  competency: string;
+  question: string;
+  answer: string;
+  score: number;
+  decision: Decision;
+  off_topic: boolean;
+  why_note: string;
+  strengths: string;
+  gaps: string;
+}
+
+export interface InterviewSession {
+  session: SessionSetup;
+  current_question: string;
+  current_competency: string;
+  history: TurnLog[];
+  completed: boolean;
+}
+
+export interface CompetencyScore {
+  competency: string;
+  average: number;
+  turns: number;
+  weight: number;
+}
+
+export type Recommendation = "hire" | "maybe" | "no-hire";
+
+export interface InterviewReport {
+  session_id: string;
+  job_title: string;
+  seniority: Seniority;
+  total_turns: number;
+  competencies: CompetencyScore[];
+  overall_score: number;
+  summary: string;
+  recommendation: Recommendation;
+  strengths: string[];
+  gaps: string[];
+}
+
 export interface TurnResponse {
-  state: Record<string, unknown>;
-  turn: Record<string, unknown>;
+  state: InterviewSession;
+  turn: TurnLog;
   completed: boolean;
   next_question: string;
 }
@@ -105,14 +165,14 @@ export const api = {
     request<SessionSummary[]>("/api/sessions", undefined, token),
 
   getSession: (sessionId: string, token?: string | null) =>
-    request<Record<string, unknown>>(
+    request<InterviewSession>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       undefined,
       token,
     ),
 
   createSession: (body: SessionCreate, token?: string | null) =>
-    request<Record<string, unknown>>(
+    request<InterviewSession>(
       "/api/sessions",
       {
         method: "POST",
@@ -132,7 +192,7 @@ export const api = {
     ),
 
   getReport: (sessionId: string, token?: string | null) =>
-    request<Record<string, unknown>>(
+    request<InterviewReport>(
       `/api/sessions/${encodeURIComponent(sessionId)}/report`,
       undefined,
       token,
