@@ -260,6 +260,34 @@ def build_checkpointer(settings: Settings) -> tuple[Any, Any | None]:
         )
         checkpointer = PostgresSaver(connection)
         checkpointer.setup()
+        _enable_rls_on_checkpoint_tables(connection)
         return checkpointer, connection
 
     return MemorySaver(), None
+
+
+_CHECKPOINT_TABLES = (
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+)
+
+
+def _enable_rls_on_checkpoint_tables(connection: Any) -> None:
+    """Hide LangGraph's tables from Supabase's public REST roles.
+
+    ``PostgresSaver.setup()`` creates these tables without RLS, and Supabase
+    grants ``anon``/``authenticated`` access to public tables by default. The
+    checkpoint tables hold the full interview state, so without this anyone
+    holding the public anon key could read them through PostgREST. The backend
+    connects as the ``postgres`` role, which bypasses RLS, so enabling it with
+    no policies is safe for us and blocks the public path.
+    """
+    for table in _CHECKPOINT_TABLES:
+        try:
+            connection.execute(
+                f'ALTER TABLE IF EXISTS public."{table}" ENABLE ROW LEVEL SECURITY'
+            )
+        except Exception:
+            logger.warning("Could not enable RLS on %s", table, exc_info=True)

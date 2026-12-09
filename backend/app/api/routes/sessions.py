@@ -144,9 +144,11 @@ def get_report_pdf(
 @router.delete("/{session_id}", status_code=204)
 def delete_session(
     session_id: str,
+    engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
     _: dict = Depends(require_admin),
 ) -> Response:
     if not repository.delete_session(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
+    engine.delete_checkpoints(session_id)
     return Response(status_code=204)

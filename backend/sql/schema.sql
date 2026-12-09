@@ -67,3 +67,24 @@ create table if not exists profiles (
 );
 
 alter table profiles enable row level security;
+
+-- LangGraph creates its own checkpoint tables via
+-- ``PostgresSaver.setup()`` (checkpoints, checkpoint_blobs, checkpoint_writes,
+-- checkpoint_migrations). Supabase grants the public anon/authenticated roles
+-- access to public tables by default, and those tables hold the full interview
+-- state, so lock them down as well. They may not exist yet when this file runs,
+-- hence the existence check. The backend's postgres role bypasses RLS.
+do $$
+declare
+  table_name text;
+begin
+  foreach table_name in array array[
+    'checkpoints', 'checkpoint_blobs', 'checkpoint_writes', 'checkpoint_migrations'
+  ] loop
+    if to_regclass('public.' || table_name) is not null then
+      execute format(
+        'alter table public.%I enable row level security', table_name
+      );
+    end if;
+  end loop;
+end $$;

@@ -79,6 +79,25 @@ class InterviewEngine:
                 logger.warning("Could not close the LangGraph checkpointer", exc_info=True)
             self._checkpointer_conn = None
 
+    def delete_checkpoints(self, session_id: str) -> bool:
+        """Delete the LangGraph checkpoint history for a session.
+
+        The repository only owns ``sessions``/``turns``/``reports``; the graph
+        engine owns its own tables. Call this after deleting a session so its
+        interview state does not linger in the checkpoint tables.
+        """
+        deleter = getattr(self._checkpointer, "delete_thread", None)
+        if deleter is None:
+            return False
+        try:
+            deleter(session_id)
+            return True
+        except Exception:
+            logger.warning(
+                "Could not delete checkpoints for %s", session_id, exc_info=True
+            )
+            return False
+
     # ── session setup (Workflow A equivalent) ─────────────────
     def create_session(
         self,
