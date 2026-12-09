@@ -148,9 +148,15 @@ def _supabase_user(request: Request, settings: Settings) -> dict[str, Any]:
         # JWKS unreachable or no matching key: fail closed, but log why.
         logger.warning("Could not verify token against the auth JWKS", exc_info=True)
         raise _unauthorized("Token verification failed")
-    except jwt.PyJWTError:
-        # Bad signature, expired, wrong issuer/audience, missing claims.
-        logger.info("Rejected invalid Supabase access token", exc_info=True)
+    except jwt.PyJWTError as exc:
+        # Bad signature, expired, wrong issuer/audience, missing claims. Log at
+        # warning so a misconfiguration (e.g. missing ES256 crypto backend) is
+        # visible instead of looking like a user's expired session.
+        logger.warning(
+            "Rejected invalid Supabase access token: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
         raise _unauthorized("Invalid or expired token")
 
     user = {
