@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.ai.schemas import CompetencyScore, InterviewReport
-from app.core.config import Settings
+from app.core.config import Settings, normalize_database_url
 from app.db.repository import InterviewRepository
 from tests.conftest import make_entry
 
@@ -90,3 +90,20 @@ def test_unknown_session_returns_none(tmp_path):
     assert repo.load_state("INT-NOPE") is None
     assert repo.load_report("INT-NOPE") is None
     repo.close()
+
+
+def test_repository_reports_sqlite_backend(tmp_path):
+    repo = _repo(tmp_path)
+    assert repo.backend_name == "sqlite"
+    assert repo.database_url.startswith("sqlite:///")
+
+
+def test_postgres_engine_uses_psycopg_driver():
+    url = normalize_database_url(
+        "postgresql://user:pass@localhost:5432/interviews"
+    )
+    engine = InterviewRepository._create_engine(url)
+    try:
+        assert engine.url.drivername == "postgresql+psycopg"
+    finally:
+        engine.dispose()

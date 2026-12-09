@@ -12,15 +12,19 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 def health(settings: Settings = Depends(get_app_settings)) -> dict:
-    database = (
-        "postgres"
-        if settings.database_url_effective.startswith("postgresql")
-        else "sqlite"
-    )
+    if settings.database_url_configured:
+        database = (
+            "supabase"
+            if "supabase." in settings.database_url_effective
+            else "postgres"
+        )
+    else:
+        database = "sqlite"
     return {
         "ok": True,
         "service": "adaptive-interview-api",
         "database": database,
+        "checkpoint": settings.langgraph_checkpoint_backend,
         "auth_disabled": settings.auth_disabled,
         "langsmith": {
             "enabled": settings.langsmith_enabled,

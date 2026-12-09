@@ -229,11 +229,12 @@ def build_interview_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def build_checkpointer(settings: Settings) -> tuple[Any, sqlite3.Connection | None]:
-    """Return ``(checkpointer, connection)`` for the configured backend.
+def build_checkpointer(settings: Settings) -> tuple[Any, Any | None]:
+    """Return ``(checkpointer, closeable)`` for the configured backend.
 
     ``memory`` is used by tests and short-lived workers. ``sqlite`` (default)
     survives a process restart, so an interview can resume where it stopped.
+    ``postgres`` stores checkpoints in Supabase next to the session tables.
     """
     if settings.langgraph_checkpoint_backend == "sqlite":
         path = settings.checkpoint_db
@@ -242,4 +243,23 @@ def build_checkpointer(settings: Settings) -> tuple[Any, sqlite3.Connection | No
         from langgraph.checkpoint.sqlite import SqliteSaver
 
         return SqliteSaver(connection), connection
+
+    if settings.langgraph_checkpoint_backend == "postgres":
+        if not settings.database_url_configured:
+            raise RuntimeError(
+                "LANGGRAPH_CHECKPOINT_BACKEND=postgres requires DATABASE_URL"
+            )
+        import psycopg
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        connection = psycopg.connect(
+            settings.postgres_dsn,
+            autocommit=True,
+            prepare_threshold=0,
+            connect_timeout=10,
+        )
+        checkpointer = PostgresSaver(connection)
+        checkpointer.setup()
+        return checkpointer, connection
+
     return MemorySaver(), None

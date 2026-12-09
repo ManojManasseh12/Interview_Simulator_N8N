@@ -202,4 +202,8 @@ streamlit run legacy/streamlit/app.py
 
 The canonical state is JSON, so a session can be resumed even if the process
 restarts. `turns` exists so history and reporting can be queried without replaying
-the state. LangGraph checkpoints live separately (`LANGGRAPH_CHECKPOINT_DB`).
+the state. On Supabase Postgres, `state` and `report` are stored as JSONB.
+
+LangGraph checkpoints live separately: `LANGGRAPH_CHECKPOINT_DB` for SQLite, or
+the same Supabase database when `LANGGRAPH_CHECKPOINT_BACKEND=postgres`. See
+[`supabase-setup.md`](supabase-setup.md).

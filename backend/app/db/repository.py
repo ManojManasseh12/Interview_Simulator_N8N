@@ -31,12 +31,16 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.pool import StaticPool
 
 from app.ai.schemas import InterviewReport, InterviewState
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, normalize_database_url
 
 logger = logging.getLogger(__name__)
+
+# SQLite has no JSONB; Postgres gets JSONB for queryable, compact documents.
+JSON_DOCUMENT = JSON().with_variant(JSONB(), "postgresql")
 
 metadata = MetaData()
 
@@ -47,7 +51,7 @@ sessions = Table(
     Column("job_title", String(255), nullable=False),
     Column("seniority", String(16), nullable=False),
     Column("status", String(16), nullable=False),
-    Column("state", JSON, nullable=False),
+    Column("state", JSON_DOCUMENT, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
@@ -75,7 +79,7 @@ reports = Table(
     "reports",
     metadata,
     Column("session_id", String(64), primary_key=True),
-    Column("report", JSON, nullable=False),
+    Column("report", JSON_DOCUMENT, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
@@ -94,7 +98,9 @@ class InterviewRepository:
         settings: Settings | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.database_url = database_url or self.settings.database_url_effective
+        self.database_url = normalize_database_url(
+            database_url or self.settings.database_url_effective
+        )
         self._engine = self._create_engine(self.database_url)
         self.initialize()
 
@@ -105,7 +111,17 @@ class InterviewRepository:
             kwargs["connect_args"] = {"check_same_thread": False}
             if url == "sqlite://" or ":memory:" in url:
                 kwargs["poolclass"] = StaticPool
+        else:
+            # Supabase closes idle connections; recycle well before that and
+            # let pool_pre_ping replace dead sockets transparently.
+            kwargs["pool_recycle"] = 1800
+            kwargs["connect_args"] = {"connect_timeout": 10}
         return create_engine(url, **kwargs)
+
+    @property
+    def backend_name(self) -> str:
+        """Human-readable storage backend for health/status output."""
+        return "postgres" if self.database_url.startswith("postgresql") else "sqlite"
 
     @property
     def engine(self) -> Engine:

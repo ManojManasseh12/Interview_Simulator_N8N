@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.config import Settings
+from app.core.config import Settings, normalize_database_url
 
 
 def _settings(**overrides) -> Settings:
@@ -36,3 +36,60 @@ def test_unconfigured_providers_are_skipped():
         groq_api_key="gsk-test",
     )
     assert settings.configured_llm_providers == ("groq",)
+
+
+def test_supabase_url_uses_psycopg_driver_and_tls():
+    raw = (
+        "postgresql://postgres.ref:pw@aws-0-eu-west-3.pooler.supabase.com:5432/postgres"
+    )
+    url = normalize_database_url(raw)
+    assert url.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in url
+
+
+def test_plain_postgres_url_gets_driver_but_not_tls():
+    url = normalize_database_url("postgresql://user:pass@localhost:5432/interviews")
+    assert url == "postgresql+psycopg://user:pass@localhost:5432/interviews"
+
+
+def test_supabase_url_does_not_duplicate_sslmode():
+    raw = (
+        "postgresql://postgres.ref:pw@aws-0-eu-west-3.pooler.supabase.com:5432/postgres"
+        "?sslmode=require"
+    )
+    assert normalize_database_url(raw).count("sslmode=") == 1
+
+
+def test_database_url_configured_ignores_placeholders():
+    assert _settings(database_url="").database_url_configured is False
+    placeholder = (
+        "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432"
+        "/postgres?sslmode=require"
+    )
+    assert _settings(database_url=placeholder).database_url_configured is False
+    real = (
+        "postgresql://postgres.ref:pw@aws-0-eu-west-3.pooler.supabase.com:5432/postgres"
+    )
+    assert _settings(database_url=real).database_url_configured is True
+
+
+def test_database_url_effective_falls_back_to_sqlite(tmp_path):
+    settings = _settings(
+        database_url="", session_db_path=str(tmp_path / "interviews.sqlite")
+    )
+    assert settings.database_url_effective.startswith("sqlite:///")
+
+
+def test_postgres_dsn_removes_sqlalchemy_driver_suffix():
+    settings = _settings(
+        database_url=(
+            "postgresql://postgres.ref:pw@aws-0-eu-west-3.pooler.supabase.com:5432/postgres"
+        )
+    )
+    assert settings.postgres_dsn.startswith("postgresql://")
+    assert "+psycopg" not in settings.postgres_dsn
+
+
+def test_checkpoint_backend_accepts_postgres():
+    settings = _settings(langgraph_checkpoint_backend="postgres")
+    assert settings.langgraph_checkpoint_backend == "postgres"

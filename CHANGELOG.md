@@ -4,6 +4,21 @@ All notable changes to this project are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Supabase Postgres support for sessions, turns and reports. `DATABASE_URL`
+  accepts Supabase's `postgresql://` session-pooler URI; the backend rewrites
+  it to the psycopg v3 driver and appends `sslmode=require` when omitted.
+- `backend/sql/schema.sql` for the Supabase SQL Editor, with JSONB documents and
+  RLS enabled.
+- `backend/scripts/check_supabase.py` to verify connectivity and row counts
+  without printing secrets.
+- `LANGGRAPH_CHECKPOINT_BACKEND=postgres` stores LangGraph checkpoints in
+  Supabase via `langgraph-checkpoint-postgres`.
+- `docs/supabase-setup.md`.
+
 ## [2.0.0] — 2026-12-08
 
 Phase 2: a production-shaped service around the same adaptive engine, plus the

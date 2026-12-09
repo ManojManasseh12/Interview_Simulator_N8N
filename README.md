@@ -8,14 +8,15 @@ real answer, and decides the next question based on that answer — probing weak
 areas, advancing past strong ones, and escalating difficulty as appropriate.
 
 Built with **n8n (Cloud) · Claude API · LangGraph · FastAPI · Next.js ·
-python-dotenv**. Streamlit is kept only as a legacy UI during the migration.
+Supabase Postgres · python-dotenv**. Streamlit is kept only as a legacy UI
+during the migration.
 Claude is the interview model; other providers exist only as an explicit fallback
 chain.
 
 The repository is a two-app monorepo:
 
 - **`backend/`** — FastAPI + the Python interview engine (Claude, LangGraph,
-  SQLite/Postgres, JWT auth, rate limits, PDF reports).
+  SQLite or Supabase Postgres, JWT auth, rate limits, PDF reports).
 - **`frontend/`** — Next.js App Router + TypeScript + Tailwind UI.
 - **`legacy/streamlit/`** — the previous Streamlit entry point, kept temporarily.
 
@@ -58,7 +59,7 @@ the interviewer scores it 1 and **redirects gracefully**.
 | Graceful **off-topic redirect** | `off_topic` flag → forced `redirect` + score 1 |
 | Final **scored report by competency** | `backend/app/ai/report.py` |
 | **Downloadable PDF** | `backend/app/services/pdf.py` (fpdf2) |
-| Stack: n8n · **Claude API** · Next.js · Streamlit (legacy) · python-dotenv | `backend/requirements.txt`, `backend/.env.example`, `backend/app/core/config.py` |
+| Stack: n8n · **Claude API** · Next.js · Supabase Postgres · Streamlit (legacy) · python-dotenv | `backend/requirements.txt`, `backend/.env.example`, `backend/app/core/config.py` |
 
 ### Operational requirements (Phase 2)
 
@@ -95,8 +96,8 @@ The API path swaps the middle for a typed service:
 ```
 Next.js ──HTTP──► FastAPI ──► LangGraph turn graph ──► Claude API
                      │                │
-                     │                └── checkpoint (SQLite)
-                     └──► repository (SQLite / Postgres)
+                     │                └── checkpoint (SQLite or Supabase)
+                     └──► repository (SQLite / Supabase Postgres)
                             sessions · turns · reports
 ```
 
@@ -134,6 +135,10 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
 cp backend/.env.example backend/.env   # add ANTHROPIC_API_KEY
 
+# Optional: store sessions in Supabase Postgres instead of SQLite.
+# Set DATABASE_URL and LANGGRAPH_CHECKPOINT_BACKEND=postgres in backend/.env
+# (see docs/supabase-setup.md).
+
 # 2. Next.js frontend
 cd frontend
 cp .env.example .env.local
@@ -147,7 +152,7 @@ providers are optional; if you add them, Claude is still tried first.
 ### Run the API and frontend
 
 ```bash
-# Terminal 1 — FastAPI (SQLite by default, auth disabled for local use)
+# Terminal 1 — FastAPI (SQLite by default; Supabase via DATABASE_URL)
 cd backend
 ../.venv/bin/python -m uvicorn app.api.main:create_app --factory --port 8000
 
@@ -160,7 +165,8 @@ Open <http://localhost:3000>. The frontend calls the backend at
 `http://127.0.0.1:8000` by default. API docs live at
 <http://127.0.0.1:8000/docs>.
 
-For Postgres, JWT auth, rate limits and Docker, see [`docs/api.md`](docs/api.md).
+For Supabase Postgres, JWT auth, rate limits and Docker, see
+[`docs/supabase-setup.md`](docs/supabase-setup.md) and [`docs/api.md`](docs/api.md).
 
 ### Run locally without the API (legacy Streamlit)
 
@@ -237,7 +243,7 @@ Example: JD = backend engineer.
 |---|---|
 | Turn orchestration | LangGraph graph: `evaluate → apply_rules → probe/advance/escalate/redirect → commit` |
 | Restart-safe state | LangGraph checkpointer keyed by `session_id` (`backend/data/checkpoints.sqlite`) |
-| Durable history | SQLAlchemy repository (`sessions`, `turns`, `reports`) on SQLite or Postgres |
+| Durable history | SQLAlchemy repository (`sessions`, `turns`, `reports`) on SQLite or Supabase Postgres |
 | Resume | CLI `--resume`, API `GET /api/sessions/{id}`, legacy `?session=` |
 | Tracing | Optional LangSmith spans with secret/PII redaction (`backend/app/observability/`) |
 | Behavioral evals | `backend/evals/run_evals.py` — strong, weak, off-topic and prompt-injection candidates |
@@ -266,17 +272,18 @@ Interview_Simulator/
 │   │   │   ├── interviewer.py     # adaptive loop (LLM inference core)
 │   │   │   └── report.py          # scoring + report
 │   │   ├── api/                   # FastAPI app factory, schemas, routes
-│   │   ├── db/repository.py       # SQLite/Postgres sessions, turns, reports
+│   │   ├── db/repository.py       # SQLite/Supabase sessions, turns, reports
 │   │   ├── observability/         # optional LangSmith tracing + PII sanitizing
 │   │   ├── services/
 │   │   │   ├── api_client.py      # typed FastAPI client (legacy Streamlit)
 │   │   │   ├── n8n_client.py      # webhook client
 │   │   │   └── pdf.py             # PDF renderer
 │   │   └── ui/streamlit_app.py    # legacy Streamlit chat UI
+│   ├── sql/schema.sql             # Supabase/Postgres tables (RLS enabled)
 │   ├── prompts/                   # versioned system prompts
 │   ├── n8n/                       # importable workflow JSON
 │   ├── evals/                     # offline behavioral scenarios
-│   ├── scripts/                   # CLI runner, token minting, workflow generator
+│   ├── scripts/                   # CLI, token minting, n8n generator, DB checker
 │   ├── examples/                  # sample JD and scripted answers
 │   ├── tests/                     # pytest suite (no network needed)
 │   ├── Dockerfile                 # API image
@@ -289,7 +296,7 @@ Interview_Simulator/
 │   ├── .env.example
 │   └── package.json
 ├── legacy/streamlit/              # deprecated Streamlit entry point
-├── docs/                          # architecture, n8n setup, API, decisions
+├── docs/                          # architecture, API, n8n, Supabase setup, decisions
 ├── docker-compose.yml             # API + Postgres
 └── .github/workflows/ci.yml
 ```
@@ -354,7 +361,7 @@ Known limitations:
 - The rate limiter is per process; multi-worker deployments should also limit at
   the edge.
 - n8n persistence still uses Google Sheets; the API/local paths use SQLite or
-  Postgres.
+  Supabase Postgres.
 - Report prose is generated client-side; only turn orchestration runs in n8n.
 - The legacy Streamlit UI shares `backend/app/ui/` and will be removed once the
   Next.js flow reaches feature parity.

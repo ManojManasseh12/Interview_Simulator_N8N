@@ -15,6 +15,27 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def normalize_database_url(url: str) -> str:
+    """Return a SQLAlchemy URL that uses the installed psycopg v3 driver.
+
+    Supabase's dashboard hands out ``postgresql://...`` (psycopg2-style).
+    SQLAlchemy would look for psycopg2, which this project does not install,
+    so rewrite the scheme to ``postgresql+psycopg://``. Supabase also requires
+    TLS; append ``sslmode=require`` when the dashboard URL omits it.
+    """
+    value = url.strip()
+    if value.startswith("postgres://"):
+        value = "postgresql+psycopg://" + value[len("postgres://") :]
+    elif value.startswith("postgresql://"):
+        value = "postgresql+psycopg://" + value[len("postgresql://") :]
+
+    is_supabase = "supabase.com" in value or "supabase.co" in value
+    if value.startswith("postgresql") and is_supabase and "sslmode=" not in value:
+        separator = "&" if "?" in value else "?"
+        value = f"{value}{separator}sslmode=require"
+    return value
+
+
 class Settings(BaseSettings):
     """Application settings, populated from environment variables / ``.env``."""
 
@@ -65,9 +86,10 @@ class Settings(BaseSettings):
 
     # ── Storage / app ─────────────────────────────────────────
     session_db_path: str = "data/interviews.sqlite"
-    # LangGraph checkpoints: "sqlite" survives restarts, "memory" is for tests.
+    # LangGraph checkpoints: "sqlite" survives restarts, "memory" is for tests,
+    # "postgres" stores them in Supabase alongside sessions/turns/reports.
     langgraph_checkpoint_backend: str = Field(
-        default="sqlite", pattern="^(memory|sqlite)$"
+        default="sqlite", pattern="^(memory|sqlite|postgres)$"
     )
     langgraph_checkpoint_db: str = "data/checkpoints.sqlite"
     app_title: str = "Adaptive Interview Simulator"
@@ -184,9 +206,30 @@ class Settings(BaseSettings):
     @property
     def database_url_effective(self) -> str:
         """Postgres when configured, otherwise the local SQLite session file."""
-        if self.database_url.strip():
-            return self.database_url.strip()
-        return f"sqlite:///{self.session_db}"
+        raw = self.database_url.strip()
+        if not raw:
+            return f"sqlite:///{self.session_db}"
+        return normalize_database_url(raw)
+
+    @property
+    def database_url_configured(self) -> bool:
+        """True only when DATABASE_URL is set to something real.
+
+        Template values from .env.example (``<ref>``, ``<password>``, ...) must
+        not trigger a connection attempt or a misleading "postgres" status.
+        """
+        raw = self.database_url.strip()
+        if not raw:
+            return False
+        placeholders = ("<ref>", "<password>", "<region>", "YOUR-", "[YOUR-")
+        return not any(marker in raw for marker in placeholders)
+
+    @property
+    def postgres_dsn(self) -> str:
+        """DSN for psycopg/PostgresSaver (they reject the ``+psycopg`` scheme)."""
+        return self.database_url_effective.replace(
+            "postgresql+psycopg://", "postgresql://", 1
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

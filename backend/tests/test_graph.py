@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
+from app.ai.graph import build_checkpointer
 from app.ai.interviewer import InterviewEngine
+from app.core.config import Settings
 
 SETUP = {
     "competencies": [
@@ -82,3 +86,13 @@ def test_graph_exposes_the_four_decision_branches(settings):
     graph = engine.graph.get_graph()
     assert {"advance", "probe", "escalate", "redirect"} <= set(graph.nodes)
     engine.close()
+
+
+def test_postgres_checkpointer_requires_database_url():
+    settings = Settings(
+        _env_file=None,
+        langgraph_checkpoint_backend="postgres",
+        database_url="",
+    )
+    with pytest.raises(RuntimeError, match="requires DATABASE_URL"):
+        build_checkpointer(settings)
