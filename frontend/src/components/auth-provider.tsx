@@ -43,6 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const supabase = getSupabase();
     if (!supabase) return;
+    const client = supabase;
 
     let active = true;
 
@@ -68,15 +69,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setEmail(data.session?.user.email ?? null);
-      setUserId(data.session?.user.id ?? null);
-      void applySession(data.session?.access_token ?? null);
-      setLoading(false);
-    });
+    // Session restore must never leave the gate stuck on "Checking…".
+    // getSession can reject on storage/network errors; either way, flip
+    // loading off and let the sign-in panel take over.
+    async function bootstrap() {
+      try {
+        const { data, error } = await client.auth.getSession();
+        if (error) throw error;
+        if (!active) return;
+        setEmail(data.session?.user.email ?? null);
+        setUserId(data.session?.user.id ?? null);
+        await applySession(data.session?.access_token ?? null);
+      } catch (error) {
+        console.error("Session restore failed", error);
+        if (active) {
+          setEmail(null);
+          setUserId(null);
+          setRole(null);
+          setSessionId(null);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    }
 
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    void bootstrap();
+
+    const { data } = client.auth.onAuthStateChange((_event, session) => {
       setEmail(session?.user.email ?? null);
       setUserId(session?.user.id ?? null);
       void applySession(session?.access_token ?? null);

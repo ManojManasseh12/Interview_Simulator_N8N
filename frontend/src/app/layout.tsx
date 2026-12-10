@@ -31,18 +31,18 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50">
-        <AuthProvider>
-          <SiteHeader />
-          <Suspense
-            fallback={
-              <main className="flex min-h-[60vh] flex-1 items-center justify-center">
-                <p className="text-sm text-zinc-500">Loading…</p>
-              </main>
-            }
-          >
+        <Suspense
+          fallback={
+            <main className="flex min-h-[60vh] flex-1 items-center justify-center">
+              <p className="text-sm text-zinc-500">Loading…</p>
+            </main>
+          }
+        >
+          <AuthProvider>
+            <SiteHeader />
             <AuthGate>{children}</AuthGate>
-          </Suspense>
-        </AuthProvider>
+          </AuthProvider>
+        </Suspense>
         <footer className="border-t border-zinc-200 px-6 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800">
           Adaptive Interview Simulator · Next.js frontend · FastAPI backend
         </footer>
