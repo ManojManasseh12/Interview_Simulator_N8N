@@ -61,6 +61,14 @@ _FALLBACK_QUESTIONS = (
     "What is the hardest trade-off you have had to make in {competency}?",
     "How would you explain {competency} to a new teammate?",
     "Tell me about a time you had to debug or improve {competency}.",
+    "What does good {competency} look like on a team you have worked on?",
+    "Which decision in {competency} would you make differently with hindsight?",
+    "How do you measure whether your work on {competency} is effective?",
+    "What is a common mistake people make in {competency}?",
+    "Describe a failure related to {competency} and what you learned.",
+    "How would you review someone else's work on {competency}?",
+    "What tooling or process do you rely on for {competency}?",
+    "How would you teach {competency} to someone with one year of experience?",
 )
 
 
@@ -144,9 +152,24 @@ def truncate_question(question: str, limit: int = MAX_QUESTION_WORDS) -> str:
     return trimmed + "?"
 
 
-def fallback_question(state: InterviewState, competency: str) -> str:
-    template = _FALLBACK_QUESTIONS[state.turn_number % len(_FALLBACK_QUESTIONS)]
-    return template.format(competency=competency.lower())
+def fallback_question(
+    state: InterviewState,
+    competency: str,
+    previous: list[str] | None = None,
+) -> str:
+    """A safe question that has not already been asked."""
+    previous = [text for text in (previous or []) if text]
+    for offset in range(len(_FALLBACK_QUESTIONS)):
+        template = _FALLBACK_QUESTIONS[
+            (state.turn_number + offset) % len(_FALLBACK_QUESTIONS)
+        ]
+        candidate = template.format(competency=competency.lower())
+        if not any(questions_similar(candidate, old) for old in previous):
+            return candidate
+    return (
+        f"Please give one concrete example from your own work that shows "
+        f"{competency.lower()}."
+    )
 
 
 def apply_rules(

@@ -24,6 +24,18 @@ class FakeClient:
         return self.responses.pop(0)
 
 
+class RepeatingClient(FakeClient):
+    """Keeps returning the first question but can rewrite it when asked."""
+
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.rewrites = 0
+
+    def write_question(self, **kwargs):
+        self.rewrites += 1
+        return f"Fresh question number {self.rewrites} with a concrete example?"
+
+
 def _setup(competencies=None):
     return {
         "competencies": [
@@ -223,6 +235,45 @@ def test_overlong_question_requests_one_regeneration(state, settings):
         answer="A substantive answer.",
     )
     assert outcome.regenerate_question is True
+
+
+def test_no_consecutive_duplicate_questions_survive_regeneration():
+    repeated = "How would you design a rate limiter?"
+    responses = [
+        _setup(),
+        *[
+            _turn(
+                competency="API design",
+                score=3,
+                decision="advance",
+                next_question=repeated,
+            )
+            for _ in range(10)
+        ],
+    ]
+    client = RepeatingClient(responses)
+    settings = Settings(
+        _env_file=None,
+        min_turns=8,
+        max_turns=10,
+        max_probes_per_competency=3,
+        langgraph_checkpoint_backend="memory",
+    )
+    engine = InterviewEngine(client=client, settings=settings)
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+    for _ in range(10):
+        state = engine.submit_answer(state, "A substantive answer with trade-offs.")
+        if state.completed:
+            break
+
+    questions = [entry.question for entry in state.history]
+    assert len(questions) == len(set(questions))
+    assert client.rewrites > 0
+    engine.close()
 
 
 def test_strong_run_reaches_advance_and_escalate():

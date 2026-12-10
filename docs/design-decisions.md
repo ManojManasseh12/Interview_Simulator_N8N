@@ -42,13 +42,35 @@ item 6.
 Scores are averaged in code and weighted by competency importance. Claude only
 writes the prose summary and recommendation; if that call fails, a heuristic
 summary keeps the report usable. This avoids the report contradicting the scores.
-Recommendation thresholds: `≥ 4.0 hire`, `≥ 3.0 maybe`, otherwise `no-hire`.
+Recommendation thresholds: `>= 4.0 strong-hire/hire`, `>= 3.0 maybe`, otherwise
+`no-hire`. Coverage is a code decision: below 60% of competencies assessed, or an
+early end, the report is always `inconclusive`. Every strength and gap must cite a
+turn; uncited model claims are replaced by cited heuristic bullets.
 
-## Why fpdf2?
+## Why coverage is enforced with a turn budget
+
+Five competencies and a fixed cap of ten turns made it possible to spend seven
+turns probing the first topic and never ask the other three. The scheduler now
+uses `max(10, 2 x competencies)` turns and reserves one slot per untouched
+competency: when `remaining_turns <= untouched_competencies`, it forces an
+advance. Probes and redirects share one follow-up cap (two while competencies are
+untouched), and code owns `next_competency` so the label cannot drift from the
+question.
+
+## Why non-answers are separate from off-topic answers
+
+"d", "na" and "I don't know" are an absence of evidence, not a tangent. They are
+scored 1, moved on, and marked `no_answer`; three in a row end the interview with
+status `ended_early` and an inconclusive report. Off-topic answers keep the
+redirect path. This avoids unfair "off-topic" labels and stops repeated probing
+of a candidate who has nothing to add.
+
+## Why fpdf2 with an embedded font
 
 Lightweight, pure Python, no system libraries (unlike wkhtmltopdf/WeasyPrint), and
-enough for a clean multi-page report. Core fonts are latin-1, so text is sanitised
-before rendering to avoid crashes on em dashes or accents.
+enough for a clean multi-page report. The report embeds DejaVu Sans so em dashes,
+accents and non-breaking hyphens render instead of turning into `?`; enum values
+are rendered with `.value` so `Decision.probe` never reaches the reader.
 
 ## Why Streamlit pulls from n8n instead of receiving pushes
 

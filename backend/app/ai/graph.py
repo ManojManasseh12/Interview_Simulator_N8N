@@ -28,6 +28,7 @@ from app.ai.rules import (
     apply_rules,
     fallback_question,
     question_too_long,
+    questions_similar,
     truncate_question,
 )
 from app.ai.schemas import InterviewState, TurnLogEntry, TurnResult
@@ -183,6 +184,10 @@ def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, 
         payload.get("regenerate_question") or payload.get("simpler_question")
     )
     question = result.next_question.strip()
+    previous = [
+        state.current_question,
+        *(entry.question for entry in state.history),
+    ]
 
     if needs_rewrite and callable(write_question):
         try:
@@ -191,17 +196,22 @@ def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, 
                 competency=competency,
                 gap=result.evaluation.gaps,
                 simpler=bool(payload.get("simpler_question")),
-                previous=[
-                    state.current_question,
-                    *(entry.question for entry in state.history),
-                ],
+                previous=previous,
             ) or question
         except Exception:  # noqa: BLE001 - a rewrite must never fail the turn
             logger.warning("Question regeneration failed", exc_info=True)
 
+    # Even a rewrite can come back as a repeat. Fall back to a template that
+    # has not been asked, so the "never repeat a question" guarantee holds.
+    if question and any(
+        questions_similar(question, old) for old in previous if old
+    ):
+        logger.info("Regenerated question was still a repeat; using a fallback")
+        question = fallback_question(state, competency, previous)
+
     if not question or question_too_long(question):
         if not question:
-            question = fallback_question(state, competency)
+            question = fallback_question(state, competency, previous)
         else:
             question = truncate_question(question)
 
