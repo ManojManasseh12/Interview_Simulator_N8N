@@ -135,6 +135,7 @@ export interface TurnLog {
   score: number;
   decision: Decision;
   off_topic: boolean;
+  no_answer: boolean;
   why_note: string;
   strengths: string;
   gaps: string;
@@ -155,7 +156,19 @@ export interface CompetencyScore {
   weight: number;
 }
 
-export type Recommendation = "hire" | "maybe" | "no-hire";
+export interface CompetencyEvidence {
+  competency: string;
+  turn_number: number;
+  score: number;
+  quote: string;
+}
+
+export type Recommendation =
+  | "strong-hire"
+  | "hire"
+  | "maybe"
+  | "no-hire"
+  | "inconclusive";
 
 export interface InterviewReport {
   session_id: string;
@@ -168,6 +181,12 @@ export interface InterviewReport {
   recommendation: Recommendation;
   strengths: string[];
   gaps: string[];
+  competency_count: number;
+  assessed_count: number;
+  not_assessed: string[];
+  ended_early: boolean;
+  evidence: CompetencyEvidence[];
+  model: string;
 }
 
 export interface TurnResponse {

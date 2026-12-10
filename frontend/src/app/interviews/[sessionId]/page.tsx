@@ -7,9 +7,11 @@ import {
   useEffect,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 
 import {
+  ApiError,
   api,
   type CandidateProfileInput,
   type Decision,
@@ -36,10 +38,25 @@ const DECISION_CLASSES: Record<Decision, string> = {
 };
 
 const RECOMMENDATION_CLASSES: Record<string, string> = {
+  "strong-hire": "bg-emerald-600 text-white",
   hire: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
   maybe: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
   "no-hire": "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+  inconclusive:
+    "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200",
 };
+
+const RECOMMENDATION_LABELS: Record<string, string> = {
+  "strong-hire": "Strong hire",
+  hire: "Hire",
+  maybe: "Maybe",
+  "no-hire": "No hire",
+  inconclusive: "Inconclusive",
+};
+
+function recommendationLabel(value: string): string {
+  return RECOMMENDATION_LABELS[value] ?? value.replace("-", " ");
+}
 
 function scoreClass(score: number): string {
   if (score >= 4) {
@@ -49,6 +66,21 @@ function scoreClass(score: number): string {
     return "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200";
   }
   return "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200";
+}
+
+function barClass(score: number): string {
+  if (score >= 4) return "bg-emerald-500";
+  if (score === 3) return "bg-amber-500";
+  return "bg-red-500";
+}
+
+function friendlyMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status >= 500) return fallback;
+    return error.message.replace(/^\d+\s*/, "");
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
 }
 
 export default function InterviewPage() {
@@ -63,10 +95,14 @@ export default function InterviewPage() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState<string | null>(null);
+  const [failedAnswer, setFailedAnswer] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [reviewerView, setReviewerView] = useState(true);
+
+  const canSeeScores = canManage && reviewerView;
 
   const loadReport = useCallback(async (id: string) => {
     setReportError(null);
@@ -74,7 +110,9 @@ export default function InterviewPage() {
       const token = await getAccessToken();
       setReport(await api.getReport(id, token));
     } catch (err) {
-      setReportError(err instanceof Error ? err.message : "Unknown error");
+      setReportError(
+        friendlyMessage(err, "We couldn't build the report. Please retry."),
+      );
     }
   }, []);
 
@@ -88,10 +126,23 @@ export default function InterviewPage() {
         const data = await api.getSession(sessionId, token);
         if (cancelled) return;
         setSession(data);
-        if (data.completed) void loadReport(sessionId);
+        if (!data.completed) {
+          try {
+            setAnswer(
+              window.localStorage.getItem(
+                `interview-draft:${sessionId}:${data.history.length}`,
+              ) ?? "",
+            );
+          } catch {
+            setAnswer("");
+          }
+        }
+        if (data.completed && role !== "candidate") void loadReport(sessionId);
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : "Unknown error");
+          setLoadError(
+            friendlyMessage(err, "We couldn't load this interview."),
+          );
         }
       }
     }
@@ -100,25 +151,65 @@ export default function InterviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, loadReport]);
+  }, [sessionId, loadReport, role]);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = answer.trim();
+  const draftKey =
+    session && !session.completed
+      ? `interview-draft:${sessionId}:${session.history.length}`
+      : "";
+
+  function updateAnswer(value: string) {
+    setAnswer(value);
+    if (!draftKey) return;
+    try {
+      window.localStorage.setItem(draftKey, value);
+    } catch {
+      // Private browsing or a full quota: autosave is best-effort.
+    }
+  }
+
+  async function submitAnswer(text: string) {
+    const trimmed = text.trim();
     if (!trimmed || submitting) return;
 
     setAnswerError(null);
+    setFailedAnswer(null);
     setSubmitting(true);
     try {
       const token = await getAccessToken();
       const result = await api.submitAnswer(sessionId, trimmed, token);
+      if (draftKey) {
+        try {
+          window.localStorage.removeItem(draftKey);
+        } catch {
+          // Ignored.
+        }
+      }
       setSession(result.state);
       setAnswer("");
-      if (result.completed) void loadReport(sessionId);
+      if (result.completed && canManage) void loadReport(sessionId);
     } catch (err) {
-      setAnswerError(err instanceof Error ? err.message : "Unknown error");
+      setFailedAnswer(trimmed);
+      setAnswerError(
+        friendlyMessage(
+          err,
+          "We couldn't evaluate your answer. Please retry.",
+        ),
+      );
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submitAnswer(answer);
+  }
+
+  function handleAnswerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      void submitAnswer(answer);
     }
   }
 
@@ -131,7 +222,9 @@ export default function InterviewPage() {
       const state = await api.startSession(sessionId, profile, token);
       setSession(state);
     } catch (err) {
-      setStartError(err instanceof Error ? err.message : "Unknown error");
+      setStartError(
+        friendlyMessage(err, "We couldn't start the interview. Please retry."),
+      );
     } finally {
       setStarting(false);
     }
@@ -152,7 +245,9 @@ export default function InterviewPage() {
       link.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setAnswerError(err instanceof Error ? err.message : "Unknown error");
+      setAnswerError(
+        friendlyMessage(err, "We couldn't prepare the PDF. Please retry."),
+      );
     } finally {
       setDownloading(false);
     }
@@ -162,7 +257,7 @@ export default function InterviewPage() {
     return (
       <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
         <p className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-          Could not load this interview: {loadError}
+          {loadError}
         </p>
         <div className="mt-6 flex gap-3">
           <Link
@@ -173,7 +268,7 @@ export default function InterviewPage() {
           </Link>
           <Link
             href="/interviews/new"
-            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-500"
           >
             New interview
           </Link>
@@ -191,16 +286,20 @@ export default function InterviewPage() {
   }
 
   const invited = session.session.status === "invited";
+  const endedEarly = session.session.status === "ended_early";
   const lastTurn =
     session.history.length > 0
       ? session.history[session.history.length - 1]
       : null;
-  const askedCompetencies = new Set(
-    session.history.map((entry) => entry.competency),
+  const totalTurns = Math.max(10, 2 * session.session.competencies.length);
+  const turnNumber = session.history.length + 1;
+  const progress = Math.min(
+    100,
+    Math.round((session.history.length / totalTurns) * 100),
   );
 
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
+    <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-10">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono text-xs uppercase tracking-widest text-zinc-500">
@@ -217,134 +316,285 @@ export default function InterviewPage() {
               {invited
                 ? "Invited · not started"
                 : session.completed
-                  ? "Completed"
-                  : `Turn ${session.history.length + 1}`}
+                  ? endedEarly
+                    ? "Ended early"
+                    : "Completed"
+                  : `Turn ${turnNumber} of about ${totalTurns}`}
             </span>
+            {!invited && (
+              <span
+                className={`rounded-full px-2.5 py-1 font-medium ${
+                  canSeeScores
+                    ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
+                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400"
+                }`}
+              >
+                {canSeeScores ? "Reviewer mode" : "Candidate mode"}
+              </span>
+            )}
           </div>
         </div>
-        {canManage && (
-          <Link
-            href="/sessions"
-            className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-          >
-            All sessions
-          </Link>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canManage && !invited && (
+            <button
+              type="button"
+              onClick={() => setReviewerView((value) => !value)}
+              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            >
+              {reviewerView ? "Preview candidate view" : "Switch to reviewer"}
+            </button>
+          )}
+          {canManage && (
+            <Link
+              href="/sessions"
+              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            >
+              All sessions
+            </Link>
+          )}
+        </div>
       </div>
 
-      {!invited && (
-        <section className="mt-8">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            Competencies being assessed
-          </h2>
-          <ul className="mt-3 flex flex-wrap gap-2">
-            {session.session.competencies.map((competency) => {
-              const asked = askedCompetencies.has(competency.name);
-              return (
+      {invited ? (
+        <div className="mx-auto max-w-3xl">
+          <section className="mt-8 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+              Competencies being assessed
+            </h2>
+            <ul className="mt-3 flex flex-wrap gap-2">
+              {session.session.competencies.map((competency) => (
                 <li
                   key={competency.name}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium ${
-                    asked
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
-                      : "border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-                  }`}
+                  className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
                 >
-                  {competency.name} · ×{competency.weight}
-                  {asked ? " ✓" : ""}
+                  {competency.name} · weight {competency.weight}
                 </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      {invited ? (
-        <PreInterviewForm
-          expiresAt={session.session.invite_expires_at ?? null}
-          starting={starting}
-          error={startError}
-          onSubmit={(profile) => void handleStart(profile)}
-        />
-      ) : session.completed ? (
-        <CompletedPanel
-          report={report}
-          reportError={reportError}
-          downloading={downloading}
-          canManage={canManage}
-          onDownload={() => void downloadPdf()}
-          onRetry={() => void loadReport(sessionId)}
-        />
-      ) : (
-        <>
-          <section className="mt-8 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-              Question {session.history.length + 1}
-              {session.current_competency
-                ? ` · ${session.current_competency}`
-                : ""}
-            </p>
-            <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-zinc-900 dark:text-zinc-50">
-              {session.current_question}
-            </p>
-
-            <form onSubmit={handleSubmit} className="mt-6">
-              <label
-                htmlFor="answer"
-                className="text-sm font-medium text-zinc-900 dark:text-zinc-100"
-              >
-                Your answer
-              </label>
-              <textarea
-                id="answer"
-                value={answer}
-                onChange={(event) => setAnswer(event.target.value)}
-                rows={6}
-                maxLength={10_000}
-                required
-                placeholder="Answer as you would in a real interview. Concrete examples and trade-offs score best."
-                className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-white px-3.5 py-3 text-sm leading-6 text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
-              />
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs text-zinc-500">
-                  {answer.trim().length} characters · each answer is scored 1–5
-                </span>
-                <button
-                  type="submit"
-                  disabled={submitting || !answer.trim()}
-                  className="rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
-                >
-                  {submitting ? "Evaluating answer…" : "Submit answer"}
-                </button>
-              </div>
-            </form>
+              ))}
+            </ul>
           </section>
-
-          {answerError && (
-            <p className="mt-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-              {answerError}
-            </p>
-          )}
-
-          {lastTurn && <TurnFeedback turn={lastTurn} />}
-
-          {session.history.length > 1 && (
-            <section className="mt-8">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Earlier answers
-              </h2>
-              <div className="mt-3 space-y-2">
-                {session.history
-                  .slice(0, -1)
-                  .reverse()
-                  .map((turn) => (
-                    <TurnHistory key={turn.turn_number} turn={turn} />
-                  ))}
+          <PreInterviewForm
+            expiresAt={session.session.invite_expires_at ?? null}
+            starting={starting}
+            error={startError}
+            onSubmit={(profile) => void handleStart(profile)}
+          />
+        </div>
+      ) : session.completed ? (
+        canManage ? (
+          <CompletedPanel
+            report={report}
+            reportError={reportError}
+            downloading={downloading}
+            canManage={canManage}
+            status={session.session.status}
+            history={session.history}
+            onDownload={() => void downloadPdf()}
+            onRetry={() => void loadReport(sessionId)}
+          />
+        ) : (
+          <CandidateCompletePanel endedEarly={endedEarly} />
+        )
+      ) : (
+        <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_290px]">
+          <div>
+            <section className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  Turn {turnNumber} of about {totalTurns}
+                </span>
+                <span className="text-zinc-500">
+                  {session.history.length} answered
+                </span>
+              </div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                <div
+                  className="h-2 rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${progress}%` }}
+                />
               </div>
             </section>
-          )}
-        </>
+
+            {answerError && (
+              <div className="mt-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+                <p>{answerError}</p>
+                {failedAnswer && (
+                  <button
+                    type="button"
+                    onClick={() => void submitAnswer(failedAnswer)}
+                    disabled={submitting}
+                    className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:hover:bg-red-900"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
+            {lastTurn && <TurnFeedback turn={lastTurn} showScores={canSeeScores} />}
+
+            <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
+              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                Question {turnNumber}
+                {session.current_competency
+                  ? ` · ${session.current_competency}`
+                  : ""}
+              </p>
+              <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-zinc-900 dark:text-zinc-50">
+                {session.current_question}
+              </p>
+
+              <form onSubmit={handleSubmit} className="mt-6">
+                <label
+                  htmlFor="answer"
+                  className="text-sm font-medium text-zinc-900 dark:text-zinc-100"
+                >
+                  Your answer
+                </label>
+                <textarea
+                  id="answer"
+                  value={answer}
+                  onChange={(event) => updateAnswer(event.target.value)}
+                  onKeyDown={handleAnswerKeyDown}
+                  rows={6}
+                  maxLength={10_000}
+                  required
+                  disabled={submitting}
+                  placeholder={
+                    submitting
+                      ? "Evaluating your answer…"
+                      : "Answer as you would in a real interview. Concrete examples and trade-offs score best."
+                  }
+                  className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-white px-3.5 py-3 text-sm leading-6 text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800 dark:disabled:bg-zinc-900"
+                />
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-zinc-500">
+                    {submitting
+                      ? "Evaluating your answer…"
+                      : `${answer.trim().length} characters · Ctrl+Enter to submit`}
+                    {!submitting &&
+                      answer.trim().length > 0 &&
+                      answer.trim().length < 40 && (
+                        <span className="ml-2 text-amber-600 dark:text-amber-400">
+                          Add a little more detail for a better score.
+                        </span>
+                      )}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void submitAnswer("I don't know")}
+                      disabled={submitting}
+                      className="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                    >
+                      Skip / I don&apos;t know
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting || !answer.trim()}
+                      className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
+                    >
+                      {submitting ? "Evaluating…" : "Submit answer"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </section>
+
+            {session.history.length > 1 && (
+              <section className="mt-8">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Earlier answers
+                </h2>
+                <div className="mt-3 space-y-2">
+                  {session.history
+                    .slice(0, -1)
+                    .reverse()
+                    .map((turn) => (
+                      <TurnHistory
+                        key={turn.turn_number}
+                        turn={turn}
+                        showScores={canSeeScores}
+                      />
+                    ))}
+                </div>
+              </section>
+            )}
+          </div>
+
+          <InterviewSidebar session={session} canSeeScores={canSeeScores} />
+        </div>
       )}
     </main>
+  );
+}
+
+function InterviewSidebar({
+  session,
+  canSeeScores,
+}: {
+  session: InterviewSession;
+  canSeeScores: boolean;
+}) {
+  return (
+    <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
+      <section className="rounded-2xl border border-zinc-200 p-5 dark:border-zinc-800">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+          Competency checklist
+        </h2>
+        <ul className="mt-3 space-y-3">
+          {session.session.competencies.map((competency) => {
+            const turns = session.history.filter(
+              (entry) => entry.competency === competency.name,
+            );
+            const average =
+              turns.length > 0
+                ? turns.reduce((sum, entry) => sum + entry.score, 0) /
+                  turns.length
+                : null;
+            return (
+              <li key={competency.name}>
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span
+                    className={
+                      turns.length > 0
+                        ? "font-medium text-zinc-800 dark:text-zinc-200"
+                        : "text-zinc-500 dark:text-zinc-400"
+                    }
+                  >
+                    {competency.name}
+                  </span>
+                  {canSeeScores && average !== null ? (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-semibold ${scoreClass(average)}`}
+                    >
+                      {average.toFixed(1)}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-zinc-400">
+                      {turns.length > 0 ? "✓" : "—"}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  weight {competency.weight} · {turns.length} turn
+                  {turns.length === 1 ? "" : "s"}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+      <section className="rounded-2xl border border-zinc-200 p-5 text-xs leading-5 text-zinc-500 dark:border-zinc-800">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+          How scoring works
+        </h2>
+        <p className="mt-2">
+          Answers are scored 1–5. Strong answers advance to a new competency,
+          weak answers get one focused follow-up, and the interviewer covers
+          every competency before finishing.
+        </p>
+      </section>
+    </aside>
   );
 }
 
@@ -505,7 +755,7 @@ function PreInterviewForm({
         <button
           type="submit"
           disabled={starting}
-          className="rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800"
         >
           {starting ? "Preparing your questions…" : "Start the interview"}
         </button>
@@ -514,35 +764,53 @@ function PreInterviewForm({
   );
 }
 
-function TurnFeedback({ turn }: { turn: TurnLog }) {
+function TurnFeedback({
+  turn,
+  showScores,
+}: {
+  turn: TurnLog;
+  showScores: boolean;
+}) {
   return (
-    <section className="mt-6 rounded-2xl border border-zinc-200 bg-zinc-50 p-6 dark:border-zinc-800 dark:bg-zinc-900/40">
+    <section className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50 p-5 dark:border-zinc-800 dark:bg-zinc-900/40">
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={`rounded-full px-2.5 py-1 text-xs font-semibold ${scoreClass(turn.score)}`}
-        >
-          Score {turn.score}/5
-        </span>
-        <span
-          className={`rounded-full px-2.5 py-1 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
-        >
-          {DECISION_LABELS[turn.decision]}
+        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+          Feedback on your last answer
         </span>
         <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
           {turn.competency}
         </span>
-        {turn.off_topic && (
-          <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-800 dark:bg-red-950 dark:text-red-200">
-            Off topic
-          </span>
+        {showScores && (
+          <>
+            <span
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${scoreClass(turn.score)}`}
+            >
+              Score {turn.score}/5
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-1 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
+            >
+              {DECISION_LABELS[turn.decision]}
+            </span>
+            {turn.no_answer && (
+              <span className="rounded-full bg-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                No answer
+              </span>
+            )}
+            {turn.off_topic && (
+              <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-800 dark:bg-red-950 dark:text-red-200">
+                Off topic
+              </span>
+            )}
+          </>
         )}
       </div>
 
-      <p className="mt-4 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
+      <p className="mt-3 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
         {turn.why_note}
       </p>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
             Strengths
@@ -564,7 +832,20 @@ function TurnFeedback({ turn }: { turn: TurnLog }) {
   );
 }
 
-function TurnHistory({ turn }: { turn: TurnLog }) {
+function TurnHistory({
+  turn,
+  showScores,
+}: {
+  turn: TurnLog;
+  showScores: boolean;
+}) {
+  const questionSnippet =
+    turn.question.length > 90
+      ? `${turn.question.slice(0, 90).trimEnd()}…`
+      : turn.question;
+  const answerSnippet =
+    turn.answer.length > 90 ? `${turn.answer.slice(0, 90).trimEnd()}…` : turn.answer;
+
   return (
     <details className="group rounded-xl border border-zinc-200 dark:border-zinc-800">
       <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-4 py-3 text-sm">
@@ -574,21 +855,33 @@ function TurnHistory({ turn }: { turn: TurnLog }) {
         <span className="font-medium text-zinc-800 dark:text-zinc-200">
           {turn.competency}
         </span>
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${scoreClass(turn.score)}`}
-        >
-          {turn.score}/5
-        </span>
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
-        >
-          {DECISION_LABELS[turn.decision]}
-        </span>
+        {showScores && (
+          <>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold ${scoreClass(turn.score)}`}
+            >
+              {turn.score}/5
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
+            >
+              {DECISION_LABELS[turn.decision]}
+            </span>
+          </>
+        )}
+        {turn.no_answer && (
+          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-500 dark:bg-zinc-900">
+            No answer
+          </span>
+        )}
         <span className="ml-auto text-xs text-zinc-400 group-open:hidden">
           Show
         </span>
         <span className="ml-auto hidden text-xs text-zinc-400 group-open:inline">
           Hide
+        </span>
+        <span className="basis-full truncate pl-7 text-xs text-zinc-500">
+          Q: {questionSnippet} · A: {answerSnippet}
         </span>
       </summary>
       <div className="space-y-3 border-t border-zinc-200 px-4 py-4 text-sm dark:border-zinc-800">
@@ -627,11 +920,88 @@ function TurnHistory({ turn }: { turn: TurnLog }) {
   );
 }
 
+function CandidateCompletePanel({ endedEarly }: { endedEarly: boolean }) {
+  return (
+    <section className="mx-auto mt-8 max-w-3xl rounded-2xl border border-emerald-300 bg-emerald-50 px-6 py-6 dark:border-emerald-900 dark:bg-emerald-950/50">
+      <h2 className="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
+        {endedEarly ? "Interview ended early" : "Interview complete"}
+      </h2>
+      <p className="mt-2 text-sm leading-6 text-emerald-800 dark:text-emerald-200">
+        Thanks for your time. Your answers have been saved and the hiring team
+        will review them. Scores and decisions are shown to the reviewer, not in
+        candidate mode.
+      </p>
+      <Link
+        href="/sessions"
+        className="mt-5 inline-block rounded-lg border border-emerald-300 px-4 py-2 text-sm font-medium text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:text-emerald-100 dark:hover:bg-emerald-900"
+      >
+        Back to sessions
+      </Link>
+    </section>
+  );
+}
+
+function ScoreBars({ report }: { report: InterviewReport }) {
+  const evidence = new Map(
+    report.evidence.map((item) => [item.competency, item]),
+  );
+
+  return (
+    <div className="mt-5 space-y-4">
+      {report.competencies.map((score) => {
+        const quote = evidence.get(score.competency);
+        return (
+          <div key={score.competency}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                {score.competency}
+                <span className="ml-2 text-xs font-normal text-zinc-500">
+                  weight {score.weight}
+                </span>
+              </span>
+              <span className="text-xs text-zinc-500">
+                {score.average.toFixed(1)}/5 · {score.turns} turn
+                {score.turns === 1 ? "" : "s"}
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+              <div
+                className={`h-2 rounded-full ${barClass(score.average)}`}
+                style={{ width: `${(score.average / 5) * 100}%` }}
+              />
+            </div>
+            {quote && (
+              <blockquote className="mt-2 border-l-2 border-zinc-200 pl-3 text-xs leading-5 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                “{quote.quote}”
+                <span className="ml-1 text-zinc-400">
+                  — turn {quote.turn_number}
+                </span>
+              </blockquote>
+            )}
+          </div>
+        );
+      })}
+
+      {report.not_assessed.map((name) => (
+        <div key={name} className="text-zinc-400 dark:text-zinc-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="font-medium">{name}</span>
+            <span className="text-xs">Not assessed</span>
+          </div>
+          <div className="mt-1.5 h-2 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CompletedPanel({
   report,
   reportError,
   downloading,
   canManage,
+  status,
+  history,
   onDownload,
   onRetry,
 }: {
@@ -639,23 +1009,50 @@ function CompletedPanel({
   reportError: string | null;
   downloading: boolean;
   canManage: boolean;
+  status: string;
+  history: TurnLog[];
   onDownload: () => void;
   onRetry: () => void;
 }) {
+  const [tab, setTab] = useState<"report" | "transcript">("report");
+  const endedEarly = status === "ended_early";
+
   return (
     <>
-      <section className="mt-8 rounded-2xl border border-emerald-300 bg-emerald-50 px-6 py-5 dark:border-emerald-900 dark:bg-emerald-950/50">
-        <h2 className="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
-          Interview complete
+      <section
+        className={`mt-8 rounded-2xl border px-6 py-5 ${
+          endedEarly
+            ? "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40"
+            : "border-emerald-300 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/50"
+        }`}
+      >
+        <h2
+          className={`text-lg font-semibold ${
+            endedEarly
+              ? "text-amber-900 dark:text-amber-100"
+              : "text-emerald-900 dark:text-emerald-100"
+          }`}
+        >
+          {endedEarly ? "Interview ended early" : "Interview complete"}
         </h2>
-        <p className="mt-1 text-sm text-emerald-800 dark:text-emerald-200">
-          All questions have been answered. Here is the scored report.
+        <p
+          className={`mt-1 text-sm ${
+            endedEarly
+              ? "text-amber-800 dark:text-amber-200"
+              : "text-emerald-800 dark:text-emerald-200"
+          }`}
+        >
+          {endedEarly
+            ? "The candidate gave no substantive answers, so the evidence is incomplete."
+            : report && report.not_assessed.length > 0
+              ? `${report.assessed_count} of ${report.competency_count} competencies were assessed. Uncovered areas are marked “Not assessed”.`
+              : "All competencies were assessed. Here is the scored report."}
         </p>
       </section>
 
       {reportError && (
         <div className="mt-6 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-          <p>Could not build the report: {reportError}</p>
+          <p>{reportError}</p>
           <button
             type="button"
             onClick={onRetry}
@@ -673,9 +1070,9 @@ function CompletedPanel({
       )}
 
       {report && (
-        <>
-          <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+        <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
                   Overall score
@@ -686,117 +1083,125 @@ function CompletedPanel({
                 </p>
               </div>
               <span
-                className={`rounded-full px-3 py-1.5 text-sm font-semibold capitalize ${
+                className={`rounded-full px-3 py-1.5 text-sm font-semibold ${
                   RECOMMENDATION_CLASSES[report.recommendation] ??
                   "bg-zinc-100 text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                 }`}
               >
-                {report.recommendation.replace("-", " ")}
+                {recommendationLabel(report.recommendation)}
               </span>
             </div>
-
-            <p className="mt-4 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
-              {report.summary}
-            </p>
-
-            <div className="mt-6 overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
-              <table className="min-w-full divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
-                <thead className="bg-zinc-50 dark:bg-zinc-900">
-                  <tr>
-                    {["Competency", "Weight", "Turns", "Average"].map(
-                      (heading) => (
-                        <th
-                          key={heading}
-                          className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-zinc-500"
-                        >
-                          {heading}
-                        </th>
-                      ),
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200 bg-white dark:divide-zinc-800 dark:bg-zinc-950">
-                  {report.competencies.map((row) => (
-                    <tr key={row.competency}>
-                      <td className="px-4 py-2.5 text-zinc-800 dark:text-zinc-200">
-                        {row.competency}
-                      </td>
-                      <td className="px-4 py-2.5 text-zinc-600 dark:text-zinc-400">
-                        ×{row.weight}
-                      </td>
-                      <td className="px-4 py-2.5 text-zinc-600 dark:text-zinc-400">
-                        {row.turns}
-                      </td>
-                      <td className="px-4 py-2.5 text-zinc-800 dark:text-zinc-200">
-                        {row.average.toFixed(1)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="mt-6 grid gap-5 sm:grid-cols-2">
-              <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                  Strengths
-                </h3>
-                <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-                  {report.strengths.length > 0 ? (
-                    report.strengths.map((item) => (
-                      <li key={item} className="flex gap-2">
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          +
-                        </span>
-                        {item}
-                      </li>
-                    ))
-                  ) : (
-                    <li>—</li>
-                  )}
-                </ul>
-              </div>
-              <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                  Gaps
-                </h3>
-                <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-                  {report.gaps.length > 0 ? (
-                    report.gaps.map((item) => (
-                      <li key={item} className="flex gap-2">
-                        <span className="text-amber-600 dark:text-amber-400">
-                          −
-                        </span>
-                        {item}
-                      </li>
-                    ))
-                  ) : (
-                    <li>—</li>
-                  )}
-                </ul>
-              </div>
-            </div>
-
-            <div className="mt-8 flex flex-wrap gap-3 border-t border-zinc-200 pt-6 dark:border-zinc-800">
-              <button
-                type="button"
-                onClick={onDownload}
-                disabled={downloading}
-                className="rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                {downloading ? "Preparing PDF…" : "Download PDF report"}
-              </button>
-              {canManage && (
-                <Link
-                  href="/interviews/new"
-                  className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            <div className="flex gap-2 rounded-lg border border-zinc-200 p-1 dark:border-zinc-800">
+              {(["report", "transcript"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setTab(value)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                    tab === value
+                      ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                      : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
+                  }`}
                 >
-                  Start another interview
-                </Link>
+                  {value}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {tab === "report" ? (
+            <>
+              <p className="mt-3 text-xs text-zinc-500">
+                {report.assessed_count} of {report.competency_count} competencies
+                assessed
+                {report.not_assessed.length > 0
+                  ? ` · not assessed: ${report.not_assessed.join(", ")}`
+                  : ""}
+                {report.model ? ` · scored with ${report.model}` : ""}
+              </p>
+
+              <ScoreBars report={report} />
+
+              <p className="mt-6 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
+                {report.summary}
+              </p>
+
+              <div className="mt-6 grid gap-5 sm:grid-cols-2">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    Strengths
+                  </h3>
+                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+                    {report.strengths.length > 0 ? (
+                      report.strengths.map((item) => (
+                        <li key={item} className="flex gap-2">
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            +
+                          </span>
+                          {item}
+                        </li>
+                      ))
+                    ) : (
+                      <li>—</li>
+                    )}
+                  </ul>
+                </div>
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                    Gaps
+                  </h3>
+                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+                    {report.gaps.length > 0 ? (
+                      report.gaps.map((item) => (
+                        <li key={item} className="flex gap-2">
+                          <span className="text-amber-600 dark:text-amber-400">
+                            −
+                          </span>
+                          {item}
+                        </li>
+                      ))
+                    ) : (
+                      <li>—</li>
+                    )}
+                  </ul>
+                </div>
+              </div>
+
+              <div className="mt-8 flex flex-wrap gap-3 border-t border-zinc-200 pt-6 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={onDownload}
+                  disabled={downloading}
+                  className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800"
+                >
+                  {downloading ? "Preparing PDF…" : "Download PDF report"}
+                </button>
+                {canManage && (
+                  <Link
+                    href="/interviews/new"
+                    className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    Start another interview
+                  </Link>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="mt-5 space-y-2">
+              {history.length > 0 ? (
+                history.map((turn) => (
+                  <TurnHistory
+                    key={turn.turn_number}
+                    turn={turn}
+                    showScores
+                  />
+                ))
+              ) : (
+                <p className="text-sm text-zinc-500">No transcript recorded.</p>
               )}
             </div>
-          </section>
-        </>
+          )}
+        </section>
       )}
     </>
   );

@@ -142,7 +142,7 @@ Three modes, one engine:
   ([`docs/api.md`](docs/api.md)); the API owns persistence, auth and rate limits.
   The Next.js frontend uses this path directly.
 - **Claude is primary** — `LLM_PROVIDER_ORDER` starts with `anthropic`. Other
-  providers (Groq, Gemini, Mistral, NVIDIA) are tried only if Claude fails.
+  providers (Groq, Gemini, Mistral) are tried only if Claude fails.
   `ANTHROPIC_API_KEY` is required for the brief's Claude API requirement; the
   legacy `CLAUDE_API_KEY` name is still accepted.
 

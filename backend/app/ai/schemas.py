@@ -286,6 +286,15 @@ class CompetencyScore(_ForgivingModel):
     weight: int = Field(default=1, ge=1, le=5)
 
 
+class CompetencyEvidence(_ForgivingModel):
+    """One verbatim answer excerpt supporting a competency score."""
+
+    competency: str
+    turn_number: int = Field(ge=1)
+    score: int = Field(ge=1, le=5)
+    quote: str
+
+
 class InterviewReport(_ForgivingModel):
     """Final, downloadable report."""
 
@@ -304,6 +313,10 @@ class InterviewReport(_ForgivingModel):
     assessed_count: int = 0
     not_assessed: list[str] = Field(default_factory=list)
     ended_early: bool = False
+    # Short answer excerpts, one per assessed competency.
+    evidence: list[CompetencyEvidence] = Field(default_factory=list)
+    # Which model produced the narrative (for the PDF's provenance line).
+    model: str = ""
 
     @field_validator("recommendation", mode="before")
     @classmethod

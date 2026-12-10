@@ -8,13 +8,16 @@ usable if that call fails.
 from __future__ import annotations
 
 import logging
+import re
 
 from app.ai.llm import LLMClient, LLMError
 from app.ai.prompts import render_report_prompt
 from app.ai.schemas import (
+    CompetencyEvidence,
     CompetencyScore,
     InterviewReport,
     InterviewState,
+    TurnLogEntry,
 )
 from app.core.config import Settings, get_settings
 
@@ -22,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 #: Below this share of competencies assessed, the evidence is insufficient.
 COVERAGE_THRESHOLD = 0.6
+
+#: Longest answer excerpt included as evidence in the report.
+MAX_QUOTE_CHARS = 180
 
 
 class ReportError(RuntimeError):
@@ -85,6 +91,60 @@ def _turn_numbers(state: InterviewState) -> dict[str, list[int]]:
     for entry in state.history:
         turns.setdefault(entry.competency, []).append(entry.turn_number)
     return turns
+
+
+def _excerpt(answer: str, limit: int = MAX_QUOTE_CHARS) -> str:
+    """Trim an answer to a readable quote on a word boundary."""
+    text = " ".join(answer.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{cut}…"
+
+
+def _evidence(state: InterviewState) -> list[CompetencyEvidence]:
+    """One supporting answer per assessed competency (best score, then longest).
+
+    Deliberately skips non-answers: "d" is not evidence for or against a
+    competency and must not be presented as a quote.
+    """
+    best: dict[str, TurnLogEntry] = {}
+    for entry in state.history:
+        if entry.no_answer or not entry.answer.strip():
+            continue
+        current = best.get(entry.competency)
+        if current is None or (entry.score, len(entry.answer)) > (
+            current.score,
+            len(current.answer),
+        ):
+            best[entry.competency] = entry
+    return [
+        CompetencyEvidence(
+            competency=entry.competency,
+            turn_number=entry.turn_number,
+            score=entry.score,
+            quote=_excerpt(entry.answer),
+        )
+        for entry in best.values()
+    ]
+
+
+_CITATION_RE = re.compile(r"\bturns?\s*\d", re.IGNORECASE)
+
+
+def _cites_turn(text: str) -> bool:
+    """True when a strength or gap points at the transcript it came from."""
+    return bool(_CITATION_RE.search(text))
+
+
+def _model_name(settings: Settings) -> str:
+    providers = settings.configured_llm_providers
+    if not providers:
+        return ""
+    provider = providers[0]
+    if provider == "anthropic":
+        return settings.anthropic_model_effective
+    return getattr(settings, f"{provider}_model", "")
 
 
 def _heuristic_summary(
@@ -186,6 +246,8 @@ def build_report(
     strengths: list[str] = []
     gaps: list[str] = []
     turn_numbers = _turn_numbers(state)
+    heuristic_strengths: list[str] = []
+    heuristic_gaps: list[str] = []
 
     # When most of the role was never assessed, a model-written narrative
     # tends to invent engagement that did not happen. Use the honest heuristic.
@@ -218,23 +280,36 @@ def build_report(
             gaps = [
                 str(x).strip() for x in data.get("gaps", []) if str(x).strip()
             ][:5]
-            # Coverage and early ends are code decisions, not model choices.
-            if model_recommendation:
+            # Coverage is a code decision. The model may choose the label only
+            # when the evidence is complete enough to support it.
+            if (
+                model_recommendation
+                and not ended_early
+                and not low_coverage
+                and model_recommendation
+                in {"strong-hire", "hire", "maybe", "no-hire", "inconclusive"}
+            ):
                 recommendation = model_recommendation
         except (LLMError, Exception) as exc:  # noqa: BLE001 - never fail the report
             logger.warning("Report summary generation failed, using heuristic: %s", exc)
 
+    heuristic_summary, heuristic_strengths, heuristic_gaps = _heuristic_summary(
+        scores,
+        overall,
+        not_assessed=not_assessed,
+        ended_early=ended_early,
+        total_turns=state.answers_given,
+        turn_numbers=turn_numbers,
+    )
     if not summary:
-        summary, heuristic_strengths, heuristic_gaps = _heuristic_summary(
-            scores,
-            overall,
-            not_assessed=not_assessed,
-            ended_early=ended_early,
-            total_turns=state.answers_given,
-            turn_numbers=turn_numbers,
-        )
-        strengths = strengths or heuristic_strengths
-        gaps = gaps or heuristic_gaps
+        summary = heuristic_summary
+    # Every strength and gap must cite the turns that support it. If the model
+    # ignored that rule, fall back to the cited heuristic bullets rather than
+    # printing unsupported claims.
+    cited_strengths = [item for item in strengths if _cites_turn(item)]
+    strengths = cited_strengths or heuristic_strengths
+    cited_gaps = [item for item in gaps if _cites_turn(item)]
+    gaps = cited_gaps or heuristic_gaps
 
     return InterviewReport(
         session_id=state.session.session_id,
@@ -251,6 +326,8 @@ def build_report(
         assessed_count=len(scores),
         not_assessed=not_assessed,
         ended_early=ended_early,
+        evidence=_evidence(state),
+        model=_model_name(settings),
     )
 
 

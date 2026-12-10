@@ -26,6 +26,19 @@ from app.services.pdf import render_report_pdf
 
 logger = logging.getLogger(__name__)
 
+
+def _llm_failure(
+    exc: InterviewError,
+    message: str = "We couldn't evaluate your answer. Please retry in a moment.",
+) -> HTTPException:
+    """Log provider details server-side and return a safe message to clients.
+
+    The raw error names every provider that failed and often includes billing
+    state. That is useful in the logs, not in the candidate's browser.
+    """
+    logger.exception("Interview engine call failed: %s", exc)
+    return HTTPException(status_code=502, detail=message)
+
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
@@ -85,7 +98,7 @@ def create_session(
             seniority=body.seniority,
         )
     except InterviewError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _llm_failure(exc, "We couldn't prepare the interview. Please retry in a moment.") from exc
     repository.save_state(state)
     return state.model_dump(mode="json")
 
@@ -138,7 +151,7 @@ def start_session(
     try:
         state = engine.start_session(state, profile)
     except InterviewError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _llm_failure(exc, "We couldn't start the interview. Please retry in a moment.") from exc
 
     repository.save_state(state)
     return state.model_dump(mode="json")
@@ -166,7 +179,7 @@ def submit_answer(
     try:
         state = engine.submit_answer(state, body.answer)
     except InterviewError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _llm_failure(exc) from exc
     repository.save_state(state)
 
     if state.completed and state.session.candidate_email:

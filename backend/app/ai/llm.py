@@ -33,7 +33,6 @@ _RETRYABLE = (
 _OPENAI_COMPATIBLE = {
     "groq": "https://api.groq.com/openai/v1/chat/completions",
     "mistral": "https://api.mistral.ai/v1/chat/completions",
-    "nvidia": "https://integrate.api.nvidia.com/v1/chat/completions",
 }
 
 Message = dict[str, str]

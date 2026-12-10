@@ -64,9 +64,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-flash-latest"
     mistral_api_key: str = ""
     mistral_model: str = "mistral-small-latest"
-    nvidia_api_key: str = ""
-    nvidia_model: str = "openai/gpt-oss-20b"
-    llm_provider_order: str = "anthropic,groq,gemini,mistral,nvidia"
+    llm_provider_order: str = "anthropic,groq,gemini,mistral"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Backend selection ─────────────────────────────────────
@@ -185,7 +183,6 @@ class Settings(BaseSettings):
             "groq": bool(self.groq_api_key.strip()),
             "gemini": bool(self.gemini_api_key.strip()),
             "mistral": bool(self.mistral_api_key.strip()),
-            "nvidia": bool(self.nvidia_api_key.strip()),
             "anthropic": self.has_claude_key,
         }
         order = tuple(
@@ -212,8 +209,8 @@ class Settings(BaseSettings):
         if not self.has_llm_key:
             raise RuntimeError(
                 "No LLM provider API key is configured. Copy .env.example to .env "
-                "and add at least one provider key (GROQ_API_KEY, GEMINI_API_KEY, "
-                "MISTRAL_API_KEY, NVIDIA_API_KEY, or ANTHROPIC_API_KEY)."
+                "and add ANTHROPIC_API_KEY (preferred), or a fallback key "
+                "(GROQ_API_KEY, GEMINI_API_KEY, MISTRAL_API_KEY)."
             )
 
     @property

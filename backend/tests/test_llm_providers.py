@@ -89,7 +89,6 @@ def test_requires_at_least_one_provider_key(monkeypatch):
         "GROQ_API_KEY",
         "GEMINI_API_KEY",
         "MISTRAL_API_KEY",
-        "NVIDIA_API_KEY",
         "ANTHROPIC_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)

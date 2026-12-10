@@ -59,7 +59,13 @@ def test_pdf_does_not_leak_enum_names():
         )
     ]
     data = render_report_pdf(_report(), history, compress=False)
-    # Python enum reprs must never reach the reader.
+    # Python enum reprs must never reach the reader. Embedded Unicode fonts
+    # encode text, so this checks the serialized document for the raw names.
     assert b"Decision." not in data
     assert b"Seniority." not in data
-    assert b"decision probe" in data
+    assert b"trade?offs" not in data
+
+
+def test_pdf_embeds_a_unicode_font():
+    data = render_report_pdf(_report())
+    assert b"DejaVuSans" in data

@@ -61,15 +61,15 @@ def test_build_report_uses_claude_summary(state, settings):
         {
             "summary": "Solid engineer.",
             "recommendation": "hire",
-            "strengths": ["API design"],
-            "gaps": ["Depth on databases"],
+            "strengths": ["API design (turn 1): clear reasoning"],
+            "gaps": ["Databases (turn 2): shallow depth"],
         }
     )
     report = build_report(state, client=fake, settings=settings)
     assert report.summary == "Solid engineer."
     assert report.recommendation == "hire"
     assert report.overall_score > 0
-    assert report.strengths == ["API design"]
+    assert report.strengths == ["API design (turn 1): clear reasoning"]
 
 
 def test_build_report_falls_back_when_claude_fails(state, settings):
@@ -108,3 +108,44 @@ def test_early_end_is_inconclusive_and_does_not_invent_strengths(state, settings
     assert report.recommendation == "inconclusive"
     assert report.ended_early is True
     assert report.strengths == ["None demonstrated — no answer scored above 2."]
+
+
+def test_uncited_model_claims_are_replaced_with_cited_bullets(state, settings):
+    state.history = [
+        make_entry(1, "API design", 4, "escalate"),
+        make_entry(2, "Databases", 3, "escalate"),
+        make_entry(3, "Debugging", 3, "advance"),
+        make_entry(4, "Communication", 4, "advance"),
+    ]
+    fake = _FakeClient(
+        {
+            "summary": "A candidate.",
+            "recommendation": "hire",
+            "strengths": ["responded promptly", "maintained engagement"],
+            "gaps": ["needs more depth"],
+        }
+    )
+    report = build_report(state, client=fake, settings=settings)
+    # The model invented engagement/timing, which the transcript cannot show.
+    assert all("turn" in item for item in report.strengths)
+    assert "needs more depth" not in report.gaps
+    assert report.gaps
+
+
+def test_evidence_quotes_skip_non_answers_and_pick_the_best_turn(state, settings):
+    state.history = [
+        make_entry(1, "API design", 2, "probe"),
+        make_entry(2, "API design", 4, "advance"),
+        make_entry(3, "Databases", 3, "advance"),
+        make_entry(4, "Debugging", 5, "advance"),
+        make_entry(5, "Communication", 4, "advance"),
+    ]
+    state.history[0].answer = "d"
+    state.history[0].no_answer = True
+    state.history[1].answer = "I would use a token bucket in Redis with per-tenant limits."
+
+    report = build_report(state, client=_FakeClient(error=RuntimeError("no llm")), settings=settings)
+    evidence = {item.competency: item for item in report.evidence}
+    assert evidence["API design"].turn_number == 2
+    assert "token bucket" in evidence["API design"].quote
+    assert state.history[0].answer not in [item.quote for item in report.evidence]

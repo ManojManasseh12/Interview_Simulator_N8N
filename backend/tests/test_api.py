@@ -78,6 +78,30 @@ def test_unknown_session_is_404(api_factory):
     assert api.client.get("/api/sessions/INT-NOPE").status_code == 404
 
 
+def test_provider_failure_returns_friendly_message(api_factory, monkeypatch):
+    from app.ai.interviewer import InterviewError
+
+    api = api_factory()
+    created = api.client.post("/api/sessions", json=SESSION_BODY)
+    session_id = created.json()["session"]["session_id"]
+
+    def boom(state, answer):
+        raise InterviewError(
+            "All configured LLM providers failed (anthropic: credit balance is too "
+            "low; groq: 429; gemini: 503; mistral: 402)"
+        )
+
+    monkeypatch.setattr(api.engine, "submit_answer", boom)
+    response = api.client.post(
+        f"/api/sessions/{session_id}/answers", json={"answer": "A real answer."}
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail == "We couldn't evaluate your answer. Please retry in a moment."
+    assert "anthropic" not in detail.lower()
+    assert "402" not in detail
+
+
 def test_authentication_is_required_when_enabled(api_factory):
     api = api_factory(auth_disabled=False)
     assert api.client.get("/api/sessions").status_code == 401
