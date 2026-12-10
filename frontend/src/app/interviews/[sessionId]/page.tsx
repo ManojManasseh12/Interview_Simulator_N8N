@@ -11,11 +11,13 @@ import {
 
 import {
   api,
+  type CandidateProfileInput,
   type Decision,
   type InterviewReport,
   type InterviewSession,
   type TurnLog,
 } from "@/lib/api";
+import { useAuth } from "@/components/auth-provider";
 import { getAccessToken } from "@/lib/supabase";
 
 const DECISION_LABELS: Record<Decision, string> = {
@@ -52,6 +54,8 @@ function scoreClass(score: number): string {
 export default function InterviewPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
+  const { role } = useAuth();
+  const canManage = role !== "candidate";
 
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [report, setReport] = useState<InterviewReport | null>(null);
@@ -60,6 +64,8 @@ export default function InterviewPage() {
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const loadReport = useCallback(async (id: string) => {
@@ -116,6 +122,21 @@ export default function InterviewPage() {
     }
   }
 
+  async function handleStart(profile: CandidateProfileInput) {
+    if (starting) return;
+    setStartError(null);
+    setStarting(true);
+    try {
+      const token = await getAccessToken();
+      const state = await api.startSession(sessionId, profile, token);
+      setSession(state);
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setStarting(false);
+    }
+  }
+
   async function downloadPdf() {
     setDownloading(true);
     setAnswerError(null);
@@ -169,6 +190,7 @@ export default function InterviewPage() {
     );
   }
 
+  const invited = session.session.status === "invited";
   const lastTurn =
     session.history.length > 0
       ? session.history[session.history.length - 1]
@@ -192,47 +214,63 @@ export default function InterviewPage() {
               {session.session.seniority}
             </span>
             <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-              {session.completed ? "Completed" : `Turn ${session.history.length + 1}`}
+              {invited
+                ? "Invited · not started"
+                : session.completed
+                  ? "Completed"
+                  : `Turn ${session.history.length + 1}`}
             </span>
           </div>
         </div>
-        <Link
-          href="/sessions"
-          className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-        >
-          All sessions
-        </Link>
+        {canManage && (
+          <Link
+            href="/sessions"
+            className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            All sessions
+          </Link>
+        )}
       </div>
 
-      <section className="mt-8">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-          Competencies being assessed
-        </h2>
-        <ul className="mt-3 flex flex-wrap gap-2">
-          {session.session.competencies.map((competency) => {
-            const asked = askedCompetencies.has(competency.name);
-            return (
-              <li
-                key={competency.name}
-                className={`rounded-full border px-3 py-1 text-xs font-medium ${
-                  asked
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
-                    : "border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-                }`}
-              >
-                {competency.name} · ×{competency.weight}
-                {asked ? " ✓" : ""}
-              </li>
-            );
-          })}
-        </ul>
-      </section>
+      {!invited && (
+        <section className="mt-8">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+            Competencies being assessed
+          </h2>
+          <ul className="mt-3 flex flex-wrap gap-2">
+            {session.session.competencies.map((competency) => {
+              const asked = askedCompetencies.has(competency.name);
+              return (
+                <li
+                  key={competency.name}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                    asked
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+                      : "border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
+                  }`}
+                >
+                  {competency.name} · ×{competency.weight}
+                  {asked ? " ✓" : ""}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
-      {session.completed ? (
+      {invited ? (
+        <PreInterviewForm
+          expiresAt={session.session.invite_expires_at ?? null}
+          starting={starting}
+          error={startError}
+          onSubmit={(profile) => void handleStart(profile)}
+        />
+      ) : session.completed ? (
         <CompletedPanel
           report={report}
           reportError={reportError}
           downloading={downloading}
+          canManage={canManage}
           onDownload={() => void downloadPdf()}
           onRetry={() => void loadReport(sessionId)}
         />
@@ -307,6 +345,172 @@ export default function InterviewPage() {
         </>
       )}
     </main>
+  );
+}
+
+function PreInterviewForm({
+  expiresAt,
+  starting,
+  error,
+  onSubmit,
+}: {
+  expiresAt: string | null;
+  starting: boolean;
+  error: string | null;
+  onSubmit: (profile: CandidateProfileInput) => void;
+}) {
+  const [currentRole, setCurrentRole] = useState("");
+  const [years, setYears] = useState("");
+  const [skills, setSkills] = useState("");
+  const [bio, setBio] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const expiryLabel = (() => {
+    if (!expiresAt) return null;
+    const date = new Date(expiresAt);
+    return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+  })();
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLocalError(null);
+    if (!currentRole.trim()) {
+      setLocalError("Tell us your current or most recent role.");
+      return;
+    }
+    let yearsValue: number | null = null;
+    if (years.trim() !== "") {
+      const parsed = Number(years);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 60) {
+        setLocalError("Years of experience must be a whole number between 0 and 60.");
+        return;
+      }
+      yearsValue = parsed;
+    }
+    if (!consent) {
+      setLocalError("Please confirm consent before starting the interview.");
+      return;
+    }
+    onSubmit({
+      current_role: currentRole.trim(),
+      years_experience: yearsValue,
+      key_skills: skills
+        .split(",")
+        .map((skill) => skill.trim())
+        .filter(Boolean)
+        .slice(0, 30),
+      bio: bio.trim(),
+      consent: true,
+    });
+  }
+
+  return (
+    <section className="mt-8 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
+      <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+        Before you start
+      </p>
+      <h2 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+        Tell us about your background
+      </h2>
+      <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+        The interviewer uses this to ask questions that fit your experience. Your
+        answers are scored only on what you say in the interview.
+      </p>
+      {expiryLabel && (
+        <p className="mt-2 text-xs text-zinc-500">This invite expires {expiryLabel}.</p>
+      )}
+
+      <form onSubmit={handleSubmit} className="mt-6 space-y-5">
+        <div className="grid gap-5 sm:grid-cols-[1.4fr_0.6fr]">
+          <label className="block">
+            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              Current or most recent role
+            </span>
+            <input
+              type="text"
+              value={currentRole}
+              onChange={(event) => setCurrentRole(event.target.value)}
+              maxLength={255}
+              required
+              placeholder="e.g. Backend Engineer"
+              className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+            />
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              Years of experience
+            </span>
+            <input
+              type="number"
+              min={0}
+              max={60}
+              value={years}
+              onChange={(event) => setYears(event.target.value)}
+              placeholder="e.g. 5"
+              className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+            />
+          </label>
+        </div>
+
+        <label className="block">
+          <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            Key skills
+          </span>
+          <input
+            type="text"
+            value={skills}
+            onChange={(event) => setSkills(event.target.value)}
+            placeholder="Python, Postgres, API design, incident response"
+            className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+          />
+          <span className="mt-1 block text-xs text-zinc-500">
+            Comma-separated.
+          </span>
+        </label>
+
+        <label className="block">
+          <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            Short bio or CV summary
+          </span>
+          <textarea
+            value={bio}
+            onChange={(event) => setBio(event.target.value)}
+            rows={5}
+            maxLength={5_000}
+            placeholder="What you work on, the systems you have built, and what you want to be asked about."
+            className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-white px-3.5 py-3 text-sm leading-6 text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+          />
+        </label>
+
+        <label className="flex items-start gap-3 rounded-lg border border-zinc-200 p-3 text-sm text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(event) => setConsent(event.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600"
+          />
+          <span>
+            I consent to this interview being scored and shared with the hiring
+            manager. I understand the transcript is stored with the session.
+          </span>
+        </label>
+
+        {(localError || error) && (
+          <p className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+            {localError || error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={starting}
+          className="rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+        >
+          {starting ? "Preparing your questions…" : "Start the interview"}
+        </button>
+      </form>
+    </section>
   );
 }
 
@@ -427,12 +631,14 @@ function CompletedPanel({
   report,
   reportError,
   downloading,
+  canManage,
   onDownload,
   onRetry,
 }: {
   report: InterviewReport | null;
   reportError: string | null;
   downloading: boolean;
+  canManage: boolean;
   onDownload: () => void;
   onRetry: () => void;
 }) {
@@ -580,12 +786,14 @@ function CompletedPanel({
               >
                 {downloading ? "Preparing PDF…" : "Download PDF report"}
               </button>
-              <Link
-                href="/interviews/new"
-                className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-              >
-                Start another interview
-              </Link>
+              {canManage && (
+                <Link
+                  href="/interviews/new"
+                  className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  Start another interview
+                </Link>
+              )}
             </div>
           </section>
         </>

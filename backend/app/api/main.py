@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai.interviewer import InterviewEngine
-from app.api.routes import health, sessions
+from app.api.routes import health, invites, me, sessions
 from app.core.config import Settings, get_settings
 from app.core.ratelimit import RateLimitMiddleware
 from app.db.repository import InterviewRepository
@@ -90,6 +90,8 @@ def create_app(
 
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(sessions.router, prefix=API_PREFIX)
+    app.include_router(invites.router, prefix=API_PREFIX)
+    app.include_router(me.router, prefix=API_PREFIX)
 
     @app.get("/", tags=["health"])
     def root() -> dict:

@@ -145,19 +145,94 @@ Expected response shape:
 
 ---
 
-## 7. Import checklist
+## 8. Invite workflow (FastAPI + Supabase)
 
-- [ ] Anthropic HTTP Header Auth credential created
-- [ ] `sessions` and `turns` tabs with exact headers
-- [ ] Workflow A imported, credential + sheet selected, **active**
-- [ ] Workflow B imported, credential + sheet selected, **active**
-- [ ] `backend/.env` has `INTERVIEW_BACKEND=n8n` and `N8N_BASE_URL`
-- [ ] Form submission creates a row and shows the candidate link
-- [ ] `?session=INT-...` loads in the Next.js app or legacy Streamlit
-- [ ] An answer produces a row in `turns` and a next question
-- [ ] Turn 8+ returns `interview_complete: true`
+This is the production-shaped path: **Supabase owns the data**, n8n owns the
+form and the email. It replaces the Google Sheets session store for inviting
+candidates.
+
+### 8.1 n8n → FastAPI
+
+Add these nodes to a new workflow:
+
+1. **On form submission** — fields: `job_title`, `job_description`,
+   `seniority`, `candidate_name`, `candidate_email`.
+2. **HTTP Request**
+   - Method: `POST`
+   - URL: `http://YOUR_API_HOST/api/invites` (or the deployed backend)
+   - Authentication: **Header Auth** credential with name `X-Service-Token`
+     and the value of `SERVICE_API_TOKEN` from `backend/.env`
+   - Body (JSON): the form fields.
+   - Response: `session_id`, `status`, `candidate_email`, `invite_url`,
+     `expires_at`.
+3. **Gmail** (or Send Email) — to the candidate:
+   - Subject: `Your interview for {{ $json.job_title }}`
+   - Body: include `{{ $json.invite_url }}` and the expiry date.
+4. **Respond to Webhook / Form ending** — show the hiring manager the
+   `session_id` and invite URL.
+
+Quick check without n8n:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/invites \
+  -H "Content-Type: application/json" \
+  -H "X-Service-Token: $SERVICE_API_TOKEN" \
+  -d '{
+    "job_title": "Backend Engineer",
+    "job_description": "Design APIs and model data in PostgreSQL.",
+    "seniority": "mid",
+    "candidate_name": "Ada Lovelace",
+    "candidate_email": "ada@example.com"
+  }'
+```
+
+The response contains the `invite_url`. The candidate signs in with the
+Supabase magic link, fills the profile, and the interview starts. Invite
+creation does not call Claude, so it works even when the LLM is unavailable.
+
+### 8.2 Completion → hiring manager
+
+The backend posts to the n8n webhook when an invited interview finishes:
+
+```
+POST https://YOUR-INSTANCE.app.n8n.cloud/webhook/interview-complete
+```
+
+Payload:
+
+```json
+{
+  "session_id": "INT-AB12CD",
+  "job_title": "Backend Engineer",
+  "candidate_name": "Ada Lovelace",
+  "candidate_email": "ada@example.com",
+  "report_url": "http://localhost:3000/interviews/INT-AB12CD"
+}
+```
+
+Configure the workflow with a **Webhook** trigger and a **Gmail** node to the
+hiring manager. The payload deliberately excludes scores and answers; the
+manager opens the authenticated report instead. If n8n is unreachable the
+failure is logged and the candidate's answer still succeeds.
+
+> Set `N8N_BASE_URL` and `N8N_NOTIFY_WEBHOOK_PATH` in `backend/.env` to enable
+> the completion call. With `N8N_BASE_URL` empty, it is a no-op.
 
 ---
+
+## 9. Import checklist (invite path)
+
+- [ ] `SERVICE_API_TOKEN` set in `backend/.env` and in the n8n Header Auth credential
+- [ ] `ADMIN_EMAILS` contains the hiring manager's Supabase email
+- [ ] Supabase **URL Configuration** allow-lists `http://localhost:3000/auth/confirm`
+- [ ] Supabase email provider enabled (magic link); custom SMTP for real traffic
+- [ ] `FRONTEND_BASE_URL` matches the deployed frontend origin
+- [ ] Form submission returns an `invite_url` and the candidate receives it
+- [ ] Candidate signs in, fills the profile, and sees the first question
+- [ ] Completing the interview triggers the `interview-complete` webhook once
+
+---
+
 
 ## Troubleshooting
 

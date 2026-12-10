@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
+import { useAuth } from "@/components/auth-provider";
 import { api, type Seniority } from "@/lib/api";
 import { getAccessToken } from "@/lib/supabase";
 
@@ -26,11 +27,18 @@ const EXAMPLE = {
 
 export default function NewInterviewPage() {
   const router = useRouter();
+  const { role, sessionId } = useAuth();
   const [jobTitle, setJobTitle] = useState("");
   const [jobDescription, setJobDescription] = useState("");
   const [seniority, setSeniority] = useState<Seniority>("mid");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (role === "candidate" && sessionId) {
+      router.replace(`/interviews/${encodeURIComponent(sessionId)}`);
+    }
+  }, [role, sessionId, router]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

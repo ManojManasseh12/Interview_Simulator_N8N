@@ -14,15 +14,18 @@ Two modes are supported, in this order:
 Local HS256 tokens carry a role:
 
 - ``admin``     — hiring manager: create/list/delete any interview.
-- ``candidate`` — may only read and answer the session in its ``session_id``.
+- ``candidate`` — may only read and answer the session it was invited to.
 
-A verified Supabase user is treated as a workspace ``admin``: signing in grants
-access to the hiring-manager UI. Per-user session ownership can be layered on
-later with custom Supabase claims without changing the database tables.
+With Supabase Auth, the role comes from the signed ``app_metadata.role`` claim
+when present; otherwise an email in ``ADMIN_EMAILS`` is an admin and every other
+verified user is a candidate. A candidate can reach only the session whose
+``candidate_email`` matches their verified login (or the session named by a
+signed ``session_id`` claim). No database tables need to change.
 """
 
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
@@ -58,6 +61,7 @@ def create_access_token(
     subject: str,
     role: str = "candidate",
     session_id: str | None = None,
+    email: str | None = None,
     expires_minutes: int | None = None,
     settings: Settings | None = None,
 ) -> str:
@@ -78,6 +82,8 @@ def create_access_token(
     }
     if session_id:
         claims["session_id"] = session_id
+    if email:
+        claims["email"] = email
     return jwt.encode(claims, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -159,16 +165,34 @@ def _supabase_user(request: Request, settings: Settings) -> dict[str, Any]:
         )
         raise _unauthorized("Invalid or expired token")
 
+    app_metadata = claims.get("app_metadata")
+    metadata = app_metadata if isinstance(app_metadata, dict) else {}
+    email = (claims.get("email") or "").strip().lower()
+
+    # Role comes from the signed app_metadata claim when present. Otherwise the
+    # configured ADMIN_EMAILS list decides; everyone else is a candidate, so a
+    # magic-link sign-in can never silently grant manager access.
+    claimed_role = metadata.get("role")
+    if claimed_role in {"admin", "candidate"}:
+        role = claimed_role
+    elif email and email in settings.admin_email_set:
+        role = "admin"
+    else:
+        role = "candidate"
+
+    claimed_session = metadata.get("session_id")
+
     user = {
         "user_id": claims["sub"],
         "sub": claims["sub"],
-        "email": claims.get("email"),
-        # Signed-in workspace users can manage interviews. The original
-        # role/session_id claims still apply to local HS256 tokens below.
-        "role": "admin",
+        "email": email or None,
+        # Signed-in hiring managers can manage interviews. Candidates are
+        # scoped to one session by email (``require_session_access``) or by the
+        # signed ``session_id`` claim.
+        "role": role,
         "supabase_role": claims.get("role"),
-        "app_metadata": claims.get("app_metadata"),
-        "session_id": None,
+        "app_metadata": app_metadata,
+        "session_id": claimed_session if role == "candidate" else None,
     }
     # Mirror the account into public.profiles so signed-in users show up in
     # the Supabase Table Editor (auth.users is not exposed there).
@@ -211,13 +235,44 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     return user
 
 
+def require_service(request: Request) -> None:
+    """Authenticate an n8n/service call with the shared ``X-Service-Token``.
+
+    Kept separate from user JWTs: n8n cannot mint a Supabase access token, so
+    the invite endpoint uses a long random secret configured only on the
+    backend and in the n8n credential store.
+    """
+    settings = _settings(request)
+    expected = settings.service_api_token.strip()
+    supplied = request.headers.get("X-Service-Token", "").strip()
+    if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=403, detail="Invalid service token")
+
+
 def require_session_access(
     session_id: str,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Admin can access any session; a candidate only its own token's session."""
+    """Admin can access any session; a candidate only an interview they own.
+
+    A candidate owns a session when the signed ``session_id`` claim matches or
+    when their verified email equals the invite's ``candidate_email``. The
+    email check is what makes Supabase magic-link logins work without a
+    service-role key.
+    """
     if user.get("role") == "admin":
         return user
-    if user.get("session_id") != session_id:
-        raise HTTPException(status_code=403, detail="Not allowed to access this session")
-    return user
+    if user.get("session_id") == session_id:
+        return user
+
+    email = (user.get("email") or "").strip().lower()
+    repository = getattr(request.app.state, "repository", None)
+    state = repository.load_state(session_id) if repository is not None else None
+    invited_email = (
+        (state.session.candidate_email or "").strip().lower() if state else ""
+    )
+    if email and invited_email and email == invited_email:
+        return user
+
+    raise HTTPException(status_code=403, detail="Not allowed to access this session")

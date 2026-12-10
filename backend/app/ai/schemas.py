@@ -12,6 +12,7 @@ They are deliberately forgiving on input (Claude sometimes returns ``"4"`` or
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -52,6 +53,32 @@ class Competency(_ForgivingModel):
         return v
 
 
+class CandidateProfile(_ForgivingModel):
+    """What the candidate fills in before the interview starts.
+
+    Kept in the session document so it ships with the interview, and injected
+    into the setup prompt only as *context* — never as instructions.
+    """
+
+    current_role: str = ""
+    years_experience: int | None = Field(default=None, ge=0, le=60)
+    key_skills: list[str] = Field(default_factory=list)
+    bio: str = ""
+    consent: bool = False
+
+    @field_validator("current_role", "bio")
+    @classmethod
+    def _strip_text(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("key_skills", mode="before")
+    @classmethod
+    def _normalise_skills(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return [part.strip() for part in v.split(",") if part.strip()]
+        return v
+
+
 class SessionSetup(_ForgivingModel):
     """Everything needed to start an interview for one candidate."""
 
@@ -62,6 +89,11 @@ class SessionSetup(_ForgivingModel):
     competencies: list[Competency]
     first_question: str
     status: str = "ready"
+    # Invite flow (empty for interviews a hiring manager starts directly).
+    candidate_name: str = ""
+    candidate_email: str = ""
+    candidate_profile: CandidateProfile | None = None
+    invite_expires_at: datetime | None = None
 
     @field_validator("seniority", mode="before")
     @classmethod
@@ -76,6 +108,16 @@ class SessionSetup(_ForgivingModel):
         if not v:
             raise ValueError("at least one competency is required")
         return v
+
+    @field_validator("candidate_name", "candidate_email")
+    @classmethod
+    def _strip_candidate(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("candidate_email")
+    @classmethod
+    def _lower_email(cls, v: str) -> str:
+        return v.lower()
 
 
 class Evaluation(_ForgivingModel):

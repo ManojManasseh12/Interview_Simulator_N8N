@@ -13,6 +13,9 @@ import {
   getSupabase,
   signOut as supabaseSignOut,
 } from "@/lib/supabase";
+import { api } from "@/lib/api";
+
+type Role = "admin" | "candidate";
 
 interface AuthState {
   /** True when the Supabase URL + anon key are configured. */
@@ -21,6 +24,10 @@ interface AuthState {
   loading: boolean;
   email: string | null;
   userId: string | null;
+  /** Backend-verified role; null when signed out or auth is disabled. */
+  role: Role | null;
+  /** The invited session id, when the signed-in user is a candidate. */
+  sessionId: string | null;
   signOut: () => Promise<void>;
 }
 
@@ -30,6 +37,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(authConfigured);
   const [email, setEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
+  const [role, setRole] = useState<Role | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
 
   useEffect(() => {
     const supabase = getSupabase();
@@ -37,16 +46,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let active = true;
 
+    async function applySession(accessToken: string | null) {
+      if (!accessToken) {
+        if (active) {
+          setRole(null);
+          setSessionId(null);
+        }
+        return;
+      }
+      try {
+        const me = await api.me(accessToken);
+        if (active) {
+          setRole(me.role);
+          setSessionId(me.session_id);
+        }
+      } catch {
+        if (active) {
+          setRole(null);
+          setSessionId(null);
+        }
+      }
+    }
+
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
       setEmail(data.session?.user.email ?? null);
       setUserId(data.session?.user.id ?? null);
+      void applySession(data.session?.access_token ?? null);
       setLoading(false);
     });
 
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       setEmail(session?.user.email ?? null);
       setUserId(session?.user.id ?? null);
+      void applySession(session?.access_token ?? null);
       setLoading(false);
     });
 
@@ -60,11 +93,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabaseSignOut();
     setEmail(null);
     setUserId(null);
+    setRole(null);
+    setSessionId(null);
   }
 
   return (
     <AuthContext.Provider
-      value={{ configured: authConfigured, loading, email, userId, signOut }}
+      value={{
+        configured: authConfigured,
+        loading,
+        email,
+        userId,
+        role,
+        sessionId,
+        signOut,
+      }}
     >
       {children}
     </AuthContext.Provider>

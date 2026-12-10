@@ -8,11 +8,38 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/) and
 
 ### Added
 
+- Invite flow: `POST /api/invites` (service-token protected) creates an
+  unstarted `invited` session without calling the LLM; the candidate signs in,
+  submits a pre-interview profile, and `POST /api/sessions/{id}/start` generates
+  the competencies and opening question from that profile.
+- `GET /api/me` and role-aware frontend navigation. Magic-link sign-in support
+  plus the `/auth/confirm` callback handles PKCE, OTP and implicit links.
+- Completion notification to the n8n `interview-complete` webhook (best effort,
+  payload links to the authenticated report rather than leaking scores).
+- `ADMIN_EMAILS`, `SERVICE_API_TOKEN`, `INVITE_EXPIRY_DAYS` and
+  `FRONTEND_BASE_URL` settings, documented in `.env.example`.
+
+### Changed
+
+- Supabase users are **candidates by default**. Hiring-manager access comes from
+  a signed `app_metadata.role` claim or an email in `ADMIN_EMAILS`; the previous
+  implicit "every verified user is an admin" behaviour is gone.
+- Candidates are scoped to their session by a signed `session_id` claim or by
+  the verified email matching `candidate_email`.
+
+### Fixed
+
+- A session's stored status is no longer overwritten to `in_progress` when it is
+  still `invited`.
+
+### Supabase integration (continued)
+
 - Supabase Auth (same pattern as `apifix-ai`): the backend verifies
   Supabase-issued access tokens against the project's cached JWKS, while the
   Next.js app signs users in with the anon key. Setting
   `SUPABASE_AUTH_JWKS_URL` enables verified mode; verified users are mirrored
-  into `public.profiles` and treated as workspace admins.
+  into `public.profiles`. Roles are explicit: candidates unless the email is in
+  `ADMIN_EMAILS` or the signed `app_metadata.role` says `admin`.
 - Frontend login / sign-up screen, Google sign-in, header sign-out, bearer
   token forwarding to the FastAPI client, and a client-side sessions list that
   refreshes after login.

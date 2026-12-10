@@ -7,17 +7,24 @@ Authorization:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+import logging
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from fastapi.responses import Response as FastAPIResponse
 
 from app.ai.interviewer import InterviewEngine, InterviewError
 from app.ai.report import ReportError, build_report
-from app.ai.schemas import InterviewState
-from app.api.deps import get_engine, get_repository
-from app.api.schemas import AnswerCreate, SessionCreate, TurnResponse
+from app.ai.schemas import CandidateProfile, InterviewState
+from app.api.deps import get_app_settings, get_engine, get_repository
+from app.api.schemas import AnswerCreate, ProfileCreate, SessionCreate, TurnResponse
 from app.core.auth import require_admin, require_session_access
+from app.core.config import Settings
 from app.db.repository import InterviewRepository
+from app.services.n8n_client import N8NClient, N8NError
 from app.services.pdf import render_report_pdf
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -27,6 +34,41 @@ def _load_or_404(repository: InterviewRepository, session_id: str) -> InterviewS
     if state is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return state
+
+
+def _expiry(state: InterviewState) -> datetime | None:
+    expires = state.session.invite_expires_at
+    if expires is not None and expires.tzinfo is None:
+        return expires.replace(tzinfo=timezone.utc)
+    return expires
+
+
+def _ensure_invite_active(state: InterviewState) -> None:
+    expires = _expiry(state)
+    if expires is not None and datetime.now(timezone.utc) > expires:
+        raise HTTPException(
+            status_code=410,
+            detail="This invite has expired. Ask the hiring manager to send a new one.",
+        )
+
+
+def _notify_hiring_manager(settings: Settings, state: InterviewState) -> None:
+    """Best-effort n8n webhook; a mail failure must never fail the answer."""
+    if not settings.notify_webhook_url:
+        return
+    try:
+        N8NClient(settings=settings).notify_completion(
+            session_id=state.session.session_id,
+            job_title=state.session.job_title,
+            candidate_name=state.session.candidate_name,
+            candidate_email=state.session.candidate_email,
+            report_url=(
+                f"{settings.frontend_origin}/interviews/"
+                f"{state.session.session_id}"
+            ),
+        )
+    except N8NError as exc:
+        logger.warning("Could not send completion notification: %s", exc)
 
 
 @router.post("", status_code=201)
@@ -65,22 +107,72 @@ def get_session(
     return _load_or_404(repository, session_id).model_dump(mode="json")
 
 
+@router.post("/{session_id}/start")
+def start_session(
+    session_id: str,
+    body: ProfileCreate,
+    engine: InterviewEngine = Depends(get_engine),
+    repository: InterviewRepository = Depends(get_repository),
+    _: dict = Depends(require_session_access),
+) -> dict:
+    """Start an invited interview after the candidate submits their profile."""
+    state = _load_or_404(repository, session_id)
+    if state.completed:
+        raise HTTPException(status_code=409, detail="Interview is already complete")
+    if state.session.status != "invited" or state.current_question:
+        raise HTTPException(status_code=409, detail="Interview has already started")
+    _ensure_invite_active(state)
+    if not body.consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Consent is required before the interview can start",
+        )
+
+    profile = CandidateProfile(
+        current_role=body.current_role,
+        years_experience=body.years_experience,
+        key_skills=body.key_skills,
+        bio=body.bio,
+        consent=body.consent,
+    )
+    try:
+        state = engine.start_session(state, profile)
+    except InterviewError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    repository.save_state(state)
+    return state.model_dump(mode="json")
+
+
 @router.post("/{session_id}/answers", response_model=TurnResponse)
 def submit_answer(
     session_id: str,
     body: AnswerCreate,
+    background: BackgroundTasks,
     engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
+    settings: Settings = Depends(get_app_settings),
     _: dict = Depends(require_session_access),
 ) -> TurnResponse:
     state = _load_or_404(repository, session_id)
     if state.completed:
         raise HTTPException(status_code=409, detail="Interview is already complete")
+    if state.session.status == "invited":
+        _ensure_invite_active(state)
+        raise HTTPException(
+            status_code=409,
+            detail="Interview has not started. Submit the pre-interview form first.",
+        )
     try:
         state = engine.submit_answer(state, body.answer)
     except InterviewError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     repository.save_state(state)
+
+    if state.completed and state.session.candidate_email:
+        # Never block the candidate's response on email delivery.
+        background.add_task(_notify_hiring_manager, settings, state)
+
     turn = state.history[-1].model_dump(mode="json")
     return TurnResponse(
         state=state.model_dump(mode="json"),

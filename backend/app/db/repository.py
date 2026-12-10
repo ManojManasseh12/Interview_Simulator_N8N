@@ -135,7 +135,12 @@ class InterviewRepository:
         """Upsert the session and every turn in its history."""
         now = utcnow()
         payload = state.model_dump(mode="json")
-        status = "complete" if state.completed else "in_progress"
+        if state.completed:
+            status = "complete"
+        else:
+            status = state.session.status or "in_progress"
+            if status not in {"invited", "in_progress", "complete", "expired"}:
+                status = "in_progress"
 
         with self._engine.begin() as connection:
             existing = connection.execute(
@@ -218,6 +223,7 @@ class InterviewRepository:
         summaries: list[dict[str, Any]] = []
         for row in rows:
             state = row.state or {}
+            session = state.get("session", {}) if isinstance(state, dict) else {}
             summaries.append(
                 {
                     "session_id": row.session_id,
@@ -225,6 +231,8 @@ class InterviewRepository:
                     "seniority": row.seniority,
                     "status": row.status,
                     "turns": len(state.get("history", [])),
+                    "candidate_name": session.get("candidate_name", ""),
+                    "candidate_email": session.get("candidate_email", ""),
                     "updated_at": row.updated_at.isoformat()
                     if row.updated_at
                     else None,

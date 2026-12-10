@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { api, type SessionSummary } from "@/lib/api";
+import { useAuth } from "@/components/auth-provider";
 import { getAccessToken } from "@/lib/supabase";
 
 export default function SessionsPage() {
+  const { role, sessionId } = useAuth();
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -15,6 +17,10 @@ export default function SessionsPage() {
     let cancelled = false;
 
     async function load() {
+      if (role === "candidate") {
+        setSessions([]);
+        return;
+      }
       setError(null);
       try {
         const token = await getAccessToken();
@@ -31,12 +37,39 @@ export default function SessionsPage() {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, role]);
 
   const refresh = useCallback(() => {
     setSessions(null);
     setReloadKey((key) => key + 1);
   }, []);
+
+  if (role === "candidate") {
+    return (
+      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
+        <h1 className="text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Your interview
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+          Interview invitations are managed by the hiring manager. You can only
+          open the interview you were invited to.
+        </p>
+        {sessionId ? (
+          <Link
+            href={`/interviews/${encodeURIComponent(sessionId)}`}
+            className="mt-6 inline-block rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          >
+            Open my interview
+          </Link>
+        ) : (
+          <p className="mt-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+            No open invitation was found for this email. Ask the hiring manager
+            to resend the invite.
+          </p>
+        )}
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-16">
@@ -105,7 +138,7 @@ export default function SessionsPage() {
           <table className="min-w-full divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
             <thead className="bg-zinc-50 dark:bg-zinc-900">
               <tr>
-                {["Session", "Role", "Seniority", "Status", "Turns", "Updated"].map(
+                {["Session", "Role", "Candidate", "Seniority", "Status", "Turns", "Updated"].map(
                   (heading) => (
                     <th
                       key={heading}
@@ -135,6 +168,19 @@ export default function SessionsPage() {
                     >
                       {session.job_title}
                     </Link>
+                  </td>
+                  <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                    {session.candidate_name || session.candidate_email ? (
+                      <span>
+                        {session.candidate_name}
+                        {session.candidate_name && session.candidate_email
+                          ? " · "
+                          : ""}
+                        {session.candidate_email}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className="px-4 py-3 capitalize text-zinc-700 dark:text-zinc-300">
                     {session.seniority}

@@ -172,6 +172,12 @@ SUPABASE_AUTH_URL=https://<project-ref>.supabase.co
 SUPABASE_AUTH_JWKS_URL=https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
 # Public anon key; also goes in frontend/.env.local below.
 SUPABASE_AUTH_ANON_KEY=<anon-key>
+# Hiring managers (comma-separated). Everyone else is a candidate.
+ADMIN_EMAILS=you@example.com
+# Shared secret for n8n → POST /api/invites (generate a long random value).
+SERVICE_API_TOKEN=<long-random-secret>
+FRONTEND_BASE_URL=http://localhost:3000
+INVITE_EXPIRY_DAYS=7
 ```
 
 Setting `SUPABASE_AUTH_JWKS_URL` switches protected routes into verified mode,
@@ -188,9 +194,12 @@ curl -s http://127.0.0.1:8000/api/health
 {"ok": true, "database": "supabase", "auth": "supabase", ...}
 ```
 
-Requests without a bearer token now return `401`. A verified user is treated as
-a workspace `admin`, so the hiring-manager endpoints work after login. Their
-account is mirrored into `public.profiles` on first request.
+Requests without a bearer token now return `401`. Roles are resolved from the
+signed `app_metadata.role` claim when present; otherwise an email in
+`ADMIN_EMAILS` is a hiring manager and **every other verified user is a
+candidate**. A candidate may only open the session whose `candidate_email`
+matches their verified login. Their account is mirrored into `public.profiles`
+on first request.
 
 ### 8.3 Configure the frontend
 
@@ -203,10 +212,26 @@ NEXT_PUBLIC_SUPABASE_AUTH_ANON_KEY=<anon-key>
 
 Restart `npm run dev`. The app now shows a login screen; after sign-in it sends
 `Authorization: Bearer <token>` to the API, and the header shows the email and a
-**Sign out** button. With these variables unset the UI is unchanged and the
-local backend stays open.
+**Sign out** button. Candidates can use **Email me a sign-in link** instead of a
+password. With these variables unset the UI is unchanged and the local backend
+stays open.
 
-### 8.4 Google sign-in (optional)
+### 8.4 Email sign-in links (candidates)
+
+Add both URLs under Supabase → **Authentication → URL Configuration → Redirect
+URLs**:
+
+```
+http://localhost:3000/auth/confirm
+https://your-app.example.com/auth/confirm
+```
+
+The frontend handles all three Supabase link shapes on that page (`?code=`,
+`?token_hash=&type=`, and `#access_token=`). For production, configure custom
+SMTP under **Authentication → SMTP**; the built-in sender is heavily rate
+limited.
+
+### 8.5 Google sign-in (optional)
 
 Supabase → **Authentication → Providers → Google**, then add your app origin
 (`http://localhost:3000`) under **Authentication → URL Configuration → Redirect
@@ -239,6 +264,6 @@ URLs**. The login screen's **Continue with Google** button uses that redirect.
 - Transactions and JSON work the same as local Postgres. `JSON` columns become
   `JSONB` on Postgres automatically.
 - Without Supabase Auth, the rate limiter and local HS256 JWT roles are
-  unchanged. With `SUPABASE_AUTH_JWKS_URL` set, verified Supabase users are
-  treated as workspace admins.
+  unchanged. With `SUPABASE_AUTH_JWKS_URL` set, roles come from
+  `app_metadata.role` or `ADMIN_EMAILS`; unlisted verified users are candidates.
 - Supabase Auth is **optional**; the database tables work with either mode.

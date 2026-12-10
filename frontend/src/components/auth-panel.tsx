@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { getSupabase, signIn, signUp } from "@/lib/supabase";
+import { getSupabase, sendMagicLink, signIn, signUp } from "@/lib/supabase";
 
 /**
  * Sign in / create account screen shown when Supabase Auth is configured
@@ -29,6 +29,28 @@ export function AuthPanel() {
       options: { redirectTo: window.location.origin },
     });
     if (oauthError) setError(oauthError.message);
+  }
+
+  async function handleMagicLink() {
+    if (!email.trim()) {
+      setError("Enter your email first, then request a sign-in link.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const failure = await sendMagicLink(email.trim());
+      if (failure) {
+        setError(failure);
+        return;
+      }
+      setInfo(
+        "Check your inbox. The link signs you in and brings you back to the app.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -182,6 +204,17 @@ export function AuthPanel() {
             </svg>
             Continue with Google
           </button>
+
+          {mode === "signin" && (
+            <button
+              type="button"
+              onClick={() => void handleMagicLink()}
+              disabled={busy}
+              className="mt-3 w-full rounded-lg border border-dashed border-zinc-300 bg-white py-2.5 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              Email me a sign-in link
+            </button>
+          )}
         </div>
 
         <button

@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { AuthPanel } from "@/components/auth-panel";
@@ -12,8 +13,13 @@ import { useAuth } from "@/components/auth-provider";
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const { configured, loading, email } = useAuth();
+  const pathname = usePathname();
 
   if (!configured) return <>{children}</>;
+
+  // The emailed sign-in link must be able to finish signing in before the
+  // gate decides that no session exists.
+  if (pathname === "/auth/confirm") return <>{children}</>;
 
   if (loading) {
     return (

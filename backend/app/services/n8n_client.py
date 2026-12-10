@@ -122,3 +122,31 @@ class N8NClient:
                 "candidate_answer": candidate_answer,
             },
         )
+
+    def notify_completion(
+        self,
+        *,
+        session_id: str,
+        job_title: str,
+        candidate_name: str,
+        candidate_email: str,
+        report_url: str,
+    ) -> dict[str, Any]:
+        """Tell n8n an interview finished so it can email the hiring manager.
+
+        Intentionally excludes scores and answers: the email links to the
+        authenticated report instead of leaking an assessment.
+        """
+        url = self.settings.notify_webhook_url
+        if not url:
+            raise N8NError("N8N_BASE_URL is not configured")
+        return self._post(
+            url,
+            {
+                "session_id": session_id,
+                "job_title": job_title,
+                "candidate_name": candidate_name,
+                "candidate_email": candidate_email,
+                "report_url": report_url,
+            },
+        )

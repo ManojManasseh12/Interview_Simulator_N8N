@@ -78,6 +78,8 @@ export interface SessionSummary {
   seniority: Seniority;
   status: string;
   turns: number;
+  candidate_name?: string;
+  candidate_email?: string;
   updated_at: string | null;
 }
 
@@ -85,6 +87,20 @@ export interface SessionCreate {
   job_title: string;
   job_description: string;
   seniority: Seniority;
+}
+
+export interface CandidateProfileInput {
+  current_role: string;
+  years_experience: number | null;
+  key_skills: string[];
+  bio: string;
+  consent: boolean;
+}
+
+export interface Me {
+  email: string | null;
+  role: "admin" | "candidate";
+  session_id: string | null;
 }
 
 export interface AnswerCreate {
@@ -104,6 +120,9 @@ export interface SessionSetup {
   competencies: Competency[];
   first_question: string;
   status: string;
+  candidate_name?: string;
+  candidate_email?: string;
+  invite_expires_at?: string | null;
 }
 
 export type Decision = "probe" | "advance" | "escalate" | "redirect";
@@ -161,6 +180,8 @@ export interface TurnResponse {
 export const api = {
   health: () => request<Health>("/api/health"),
 
+  me: (token?: string | null) => request<Me>("/api/me", undefined, token),
+
   listSessions: (token?: string | null) =>
     request<SessionSummary[]>("/api/sessions", undefined, token),
 
@@ -177,6 +198,20 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(body),
+      },
+      token,
+    ),
+
+  startSession: (
+    sessionId: string,
+    profile: CandidateProfileInput,
+    token?: string | null,
+  ) =>
+    request<InterviewSession>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/start`,
+      {
+        method: "POST",
+        body: JSON.stringify(profile),
       },
       token,
     ),

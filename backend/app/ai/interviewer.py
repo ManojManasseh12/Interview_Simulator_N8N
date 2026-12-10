@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -25,6 +26,7 @@ from app.ai.graph import (
 from app.ai.llm import LLMClient, LLMError
 from app.ai.prompts import render_setup_prompt, render_turn_prompt
 from app.ai.schemas import (
+    CandidateProfile,
     Competency,
     InterviewState,
     Seniority,
@@ -106,19 +108,147 @@ class InterviewEngine:
         job_description: str,
         seniority: str | Seniority = Seniority.mid,
         session_id: str | None = None,
+        candidate_name: str = "",
+        candidate_email: str = "",
+        candidate_profile: CandidateProfile | None = None,
+        invite_expires_at: datetime | None = None,
+        status: str = "in_progress",
     ) -> InterviewState:
-        if isinstance(seniority, str):
-            try:
-                seniority = Seniority(seniority.strip().lower())
-            except ValueError as exc:
-                raise InterviewError(
-                    f"Invalid seniority {seniority!r}; use junior, mid or senior."
-                ) from exc
+        seniority = self._coerce_seniority(seniority)
+        competencies, first_question = self._generate_setup(
+            job_title=job_title,
+            job_description=job_description,
+            seniority=seniority,
+            candidate_profile=candidate_profile,
+        )
 
+        session = SessionSetup(
+            session_id=session_id or self._new_session_id(),
+            job_title=job_title.strip(),
+            job_description=job_description.strip(),
+            seniority=seniority,
+            competencies=competencies,
+            first_question=first_question,
+            status=status,
+            candidate_name=candidate_name.strip(),
+            candidate_email=candidate_email.strip().lower(),
+            candidate_profile=candidate_profile,
+            invite_expires_at=invite_expires_at,
+        )
+        logger.info(
+            "Created session %s for %r (%s) with %d competencies",
+            session.session_id,
+            session.job_title,
+            session.seniority.value,
+            len(competencies),
+        )
+        return InterviewState(session=session, current_question=first_question)
+
+    def create_invited_session(
+        self,
+        *,
+        job_title: str,
+        job_description: str,
+        seniority: str | Seniority = Seniority.mid,
+        candidate_name: str = "",
+        candidate_email: str,
+        expires_at: datetime | None = None,
+        session_id: str | None = None,
+    ) -> InterviewState:
+        """Create an unstarted session for an emailed invite.
+
+        Deliberately does **not** call the LLM: the candidate may open the link
+        hours later, and the opening question should be generated only after
+        the pre-interview profile exists (see :meth:`start_session`).
+        """
+        seniority = self._coerce_seniority(seniority)
+        email = candidate_email.strip().lower()
+        if not email:
+            raise InterviewError("candidate_email is required to create an invite")
+
+        session = SessionSetup(
+            session_id=session_id or self._new_session_id(),
+            job_title=job_title.strip(),
+            job_description=job_description.strip(),
+            seniority=seniority,
+            # Placeholder: replaced when the candidate starts.
+            competencies=[Competency(name="General", weight=1)],
+            first_question="",
+            status="invited",
+            candidate_name=candidate_name.strip(),
+            candidate_email=email,
+            invite_expires_at=expires_at,
+        )
+        logger.info(
+            "Created invited session %s for %s (%r)",
+            session.session_id,
+            email,
+            session.job_title,
+        )
+        return InterviewState(session=session, current_question="")
+
+    def start_session(
+        self, state: InterviewState, profile: CandidateProfile
+    ) -> InterviewState:
+        """Turn an invited session into a live interview using the profile.
+
+        The setup prompt runs now, not at invite time, so the opening question
+        can use the candidate's background. The profile is untrusted text and
+        is rendered inside the prompt's data block.
+        """
+        session = state.session
+        if session.status != "invited" and state.current_question:
+            raise InterviewError("This interview has already started.")
+        if not profile.consent:
+            raise InterviewError(
+                "Candidate consent is required before the interview starts."
+            )
+
+        competencies, first_question = self._generate_setup(
+            job_title=session.job_title,
+            job_description=session.job_description,
+            seniority=session.seniority,
+            candidate_profile=profile,
+        )
+        updated = SessionSetup(
+            session_id=session.session_id,
+            job_title=session.job_title,
+            job_description=session.job_description,
+            seniority=session.seniority,
+            competencies=competencies,
+            first_question=first_question,
+            status="in_progress",
+            candidate_name=session.candidate_name,
+            candidate_email=session.candidate_email,
+            candidate_profile=profile,
+            invite_expires_at=session.invite_expires_at,
+        )
+        logger.info(
+            "Started invited session %s with %d competencies",
+            updated.session_id,
+            len(competencies),
+        )
+        return InterviewState(
+            session=updated,
+            current_question=first_question,
+            current_competency=competencies[0].name if competencies else "",
+            history=[],
+            completed=False,
+        )
+
+    def _generate_setup(
+        self,
+        *,
+        job_title: str,
+        job_description: str,
+        seniority: Seniority,
+        candidate_profile: CandidateProfile | None = None,
+    ) -> tuple[list[Competency], str]:
         prompt = render_setup_prompt(
             job_title=job_title,
             job_description=job_description,
             seniority=seniority.value,
+            candidate_profile=candidate_profile,
         )
         try:
             data = self.client.json_object(
@@ -136,23 +266,18 @@ class InterviewEngine:
         first_question = str(
             data.get("first_question") or "Tell me about your experience relevant to this role."
         ).strip()
+        return competencies, first_question
 
-        session = SessionSetup(
-            session_id=session_id or self._new_session_id(),
-            job_title=job_title.strip(),
-            job_description=job_description.strip(),
-            seniority=seniority,
-            competencies=competencies,
-            first_question=first_question,
-        )
-        logger.info(
-            "Created session %s for %r (%s) with %d competencies",
-            session.session_id,
-            session.job_title,
-            session.seniority.value,
-            len(competencies),
-        )
-        return InterviewState(session=session, current_question=first_question)
+    @staticmethod
+    def _coerce_seniority(value: str | Seniority) -> Seniority:
+        if isinstance(value, Seniority):
+            return value
+        try:
+            return Seniority(str(value).strip().lower())
+        except ValueError as exc:
+            raise InterviewError(
+                f"Invalid seniority {value!r}; use junior, mid or senior."
+            ) from exc
 
     # ── one turn (Workflow B equivalent) ──────────────────────
     def submit_answer(self, state: InterviewState, answer: str) -> InterviewState:

@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     n8n_setup_webhook_path: str = "interview-setup"
     n8n_turn_webhook_path: str = "interview-turn"
     n8n_session_webhook_path: str = "interview-session"
+    n8n_notify_webhook_path: str = "interview-complete"
     n8n_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # ── Interview rules (enforced in code, not just prompts) ──
@@ -126,6 +127,16 @@ class Settings(BaseSettings):
     supabase_auth_url: str = ""
     supabase_auth_anon_key: str = ""
     supabase_auth_jwks_url: str = ""
+    # Comma-separated emails that get the hiring-manager (admin) role when
+    # Supabase Auth is enabled. Every other verified user is a candidate and
+    # can only reach the session whose candidate_email matches their login.
+    admin_emails: str = ""
+    # Shared secret n8n sends in ``X-Service-Token`` to create invites. Leave
+    # empty to disable the invite endpoint entirely.
+    service_api_token: str = ""
+    invite_expiry_days: int = Field(default=7, ge=1, le=90)
+    # Public frontend origin, used to build invite and report links.
+    frontend_base_url: str = "http://localhost:3000"
     rate_limit_per_minute: int = Field(default=30, ge=0)
     rate_limit_window_seconds: float = Field(default=60.0, gt=0)
     cors_origins: str = (
@@ -270,6 +281,32 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        """Lower-cased emails that should be treated as hiring managers."""
+        return {
+            email.strip().lower()
+            for email in self.admin_emails.split(",")
+            if email.strip()
+        }
+
+    @property
+    def invites_enabled(self) -> bool:
+        """True when a service token is configured for the invite endpoint."""
+        return bool(self.service_api_token.strip())
+
+    @property
+    def frontend_origin(self) -> str:
+        return self.frontend_base_url.strip().rstrip("/") or "http://localhost:3000"
+
+    @property
+    def notify_webhook_url(self) -> str:
+        """n8n completion webhook, or an empty string when n8n is not set up."""
+        base = self.n8n_base_url.strip().rstrip("/")
+        if not base:
+            return ""
+        return f"{base}/webhook/{self.n8n_notify_webhook_path.lstrip('/')}"
 
     @property
     def langsmith_enabled(self) -> bool:

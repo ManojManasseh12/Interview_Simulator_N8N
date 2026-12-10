@@ -45,6 +45,36 @@ the interviewer scores it 1 and **redirects gracefully**.
 
 ---
 
+## Invitations (n8n → candidate → hiring manager)
+
+The frontend can also run as an **invite-driven** flow:
+
+1. A hiring manager submits the n8n form (role, seniority, candidate name and
+   email).
+2. n8n calls `POST /api/invites` with the shared `X-Service-Token`, then emails
+   the returned `invite_url` to the candidate.
+3. The candidate signs in with the emailed magic link, completes a short
+   pre-interview profile (role, experience, skills, bio, consent), and starts
+   the interview.
+4. When the last question is answered, the backend posts to the n8n
+   `interview-complete` webhook so the hiring manager gets the report link.
+
+The invite endpoint intentionally **does not call the LLM**: the session stays
+`invited` until the candidate starts it, so the opening question can be
+tailored to the profile they filled in.
+
+**Roles.** With Supabase Auth enabled, `ADMIN_EMAILS` lists the hiring
+managers; every other verified user is a candidate. A candidate can only read
+and answer the session whose `candidate_email` matches their verified login
+(or a signed `session_id` claim). Candidates cannot list, create or delete
+sessions. `GET /api/me` tells the frontend which role it is showing.
+
+See [`docs/n8n-setup.md`](docs/n8n-setup.md) for the n8n nodes and
+[`docs/supabase-setup.md`](docs/supabase-setup.md) for Supabase URL and email
+configuration.
+
+---
+
 ## Requirements met (brief → implementation)
 
 | Brief requirement | Where it is implemented |
@@ -332,8 +362,14 @@ required; the same checks run in GitHub Actions.
   scored 1 and redirected.
 - The API supports **Supabase Auth** (verified JWTs against the project JWKS)
   and the local **JWT roles**: admins manage interviews; a candidate token can
-  only read and answer its own `session_id`. Signed-in Supabase users are
-  treated as workspace admins.
+  only read and answer its own `session_id`. Supabase users are candidates by
+  default; `ADMIN_EMAILS` (or a signed `app_metadata.role`) grants the
+  hiring-manager role. No Supabase user gets admin implicitly.
+- Invite creation is protected by a separate `X-Service-Token`; n8n never needs
+  a Supabase JWT. Invite links expire (`INVITE_EXPIRY_DAYS`) and candidates
+  must match the invited email to start or answer.
+- The pre-interview profile (CV/bio) is stored with the session, rendered as
+  quoted data in the prompt, and deleted with the session.
 - LLM-backed API routes are **rate limited** per identity (hashed token or IP) and
   return `429` with `Retry-After`.
 - LangSmith is **off by default**. When enabled, trace payloads are sanitized:

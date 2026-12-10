@@ -70,6 +70,22 @@ export async function signUp(
   return error ? error.message : null;
 }
 
+/**
+ * Email a passwordless sign-in link. Used for invited candidates; hiring
+ * managers can keep using a password or Google.
+ */
+export async function sendMagicLink(email: string): Promise<string | null> {
+  const supabase = getSupabase();
+  if (!supabase) return "Authentication is not configured.";
+  const { error } = await supabase.auth.signInWithOtp({
+    email,
+    options: {
+      emailRedirectTo: `${window.location.origin}/auth/confirm`,
+    },
+  });
+  return error ? error.message : null;
+}
+
 export async function signOut(): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) return;

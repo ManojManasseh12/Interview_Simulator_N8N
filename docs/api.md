@@ -57,11 +57,18 @@ Two roles:
 | Role | Can create/list/delete | Can read/answer its session |
 |---|---|---|
 | `admin` | yes | yes, any session |
-| `candidate` | no | only the `session_id` in its token |
+| `candidate` | no | only the session it was invited to |
 
 When `AUTH_DISABLED=false`, send `Authorization: Bearer <token>`. Missing,
 expired, tampered or role-invalid tokens return `401`; cross-session access
 returns `403`.
+
+With Supabase Auth, the role comes from the signed `app_metadata.role` claim
+when present; otherwise a verified email in `ADMIN_EMAILS` is an admin and every
+other user is a candidate. A candidate owns a session when the verified email
+matches `candidate_email`, or when the token carries the matching `session_id`
+claim. Invite creation uses a separate `X-Service-Token` (for n8n) instead of a
+user JWT.
 
 Mint tokens locally:
 
@@ -81,9 +88,12 @@ python scripts/mint_token.py --subject jane --role candidate --session INT-AB12C
 | Method | Path | Role | Description |
 |---|---|---|---|
 | `GET` | `/api/health` | public | Capabilities, database and rule settings |
+| `GET` | `/api/me` | any signed-in user | Email, role and invited session id |
+| `POST` | `/api/invites` | service token | Create an `invited` session (no LLM call) |
 | `POST` | `/api/sessions` | admin | Create a session from a JD |
 | `GET` | `/api/sessions` | admin | List recent sessions |
 | `GET` | `/api/sessions/{id}` | admin / owner | Full interview state + history |
+| `POST` | `/api/sessions/{id}/start` | admin / owner | Submit the profile and start an invite |
 | `POST` | `/api/sessions/{id}/answers` | admin / owner | Submit one answer |
 | `GET` | `/api/sessions/{id}/report` | admin / owner | Scored competency report |
 | `GET` | `/api/sessions/{id}/report.pdf` | admin / owner | PDF report download |
@@ -104,6 +114,44 @@ curl -s http://localhost:8000/api/sessions \
 
 The response is the full `InterviewState`, including `session.session_id`,
 competencies and the opening question.
+
+### Invite a candidate (n8n)
+
+```bash
+curl -s http://localhost:8000/api/invites \
+  -H "Content-Type: application/json" \
+  -H "X-Service-Token: $SERVICE_API_TOKEN" \
+  -d '{
+    "job_title": "Backend Engineer",
+    "job_description": "Design APIs, model data in PostgreSQL, debug incidents.",
+    "seniority": "mid",
+    "candidate_name": "Ada Lovelace",
+    "candidate_email": "ada@example.com"
+  }'
+```
+
+Returns `session_id`, `invite_url` and `expires_at`. This does not call the LLM:
+the session stays `invited` until the candidate starts it. Invalid/expired
+invites return `410`; starting without consent returns `400`.
+
+### Start an invited interview
+
+```bash
+curl -s http://localhost:8000/api/sessions/INT-AB12CD/start \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CANDIDATE_TOKEN" \
+  -d '{
+    "current_role": "Backend Engineer",
+    "years_experience": 5,
+    "key_skills": ["Python", "Postgres"],
+    "bio": "I build APIs and debug incidents.",
+    "consent": true
+  }'
+```
+
+The profile is stored with the session and injected into the setup prompt as
+quoted, untrusted context. Competencies and the opening question are generated
+here, so they can match the candidate's background.
 
 ### Submit an answer
 

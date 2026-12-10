@@ -4,14 +4,21 @@ import Link from "next/link";
 
 import { useAuth } from "@/components/auth-provider";
 
-const links = [
+const managerLinks = [
   { href: "/", label: "Overview" },
   { href: "/interviews/new", label: "New interview" },
   { href: "/sessions", label: "Sessions" },
 ];
 
 export function SiteHeader() {
-  const { configured, email, signOut } = useAuth();
+  const { configured, email, role, sessionId, signOut } = useAuth();
+
+  const links =
+    role === "candidate"
+      ? sessionId
+        ? [{ href: `/interviews/${sessionId}`, label: "My interview" }]
+        : []
+      : managerLinks;
 
   return (
     <header className="border-b border-zinc-200 bg-white/80 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/80">

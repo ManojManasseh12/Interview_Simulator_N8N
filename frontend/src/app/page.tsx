@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 
+import { CandidateRedirect } from "@/components/candidate-redirect";
 import { api, type Health } from "@/lib/api";
 
 export const instant = false;
@@ -24,6 +25,7 @@ export default async function Home() {
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-16">
+      <CandidateRedirect />
       <section className="max-w-2xl">
         <p className="text-sm font-medium uppercase tracking-widest text-zinc-500">
           Next.js frontend · FastAPI backend
