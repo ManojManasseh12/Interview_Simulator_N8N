@@ -70,9 +70,12 @@ def _table_row(pdf: FPDF, values: list[str], widths: list[float]) -> None:
 def render_report_pdf(
     report: InterviewReport,
     history: list[TurnLogEntry] | None = None,
+    *,
+    compress: bool = True,
 ) -> bytes:
     """Return the PDF as bytes, ready for ``st.download_button`` or a file."""
     pdf = _ReportPDF()
+    pdf.set_compression(compress)
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
 
@@ -83,7 +86,10 @@ def render_report_pdf(
     pdf.cell(
         0,
         7,
-        _safe(f"{report.job_title}  ·  {report.seniority}  ·  {report.session_id}"),
+        _safe(
+            f"{report.job_title}  ·  {getattr(report.seniority, 'value', report.seniority)}"
+            f"  ·  {report.session_id}"
+        ),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
@@ -106,6 +112,20 @@ def render_report_pdf(
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
+    if report.not_assessed:
+        pdf.set_font("Helvetica", "", 9)
+        pdf.set_text_color(110, 110, 110)
+        pdf.cell(
+            0,
+            6,
+            _safe(
+                f"Coverage: {report.assessed_count} of {report.competency_count} "
+                f"competencies assessed — not assessed: {', '.join(report.not_assessed)}"
+            ),
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_text_color(0, 0, 0)
     pdf.ln(3)
 
     # Competency table
@@ -147,14 +167,16 @@ def render_report_pdf(
         pdf.cell(0, 9, _safe("Turn-by-turn evidence"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.ln(2)
         for entry in history:
+            decision = getattr(entry.decision, "value", entry.decision)
+            marker = " · OFF-TOPIC" if entry.off_topic else ""
+            marker += " · NO ANSWER" if entry.no_answer else ""
             pdf.set_font("Helvetica", "B", 10)
             pdf.multi_cell(
                 0,
                 6,
                 _safe(
                     f"Turn {entry.turn_number} · {entry.competency} · "
-                    f"score {entry.score}/5 · decision {entry.decision}"
-                    + (" · OFF-TOPIC" if entry.off_topic else "")
+                    f"score {entry.score}/5 · decision {decision}{marker}"
                 ),
                 new_x=XPos.LMARGIN,
                 new_y=YPos.NEXT,

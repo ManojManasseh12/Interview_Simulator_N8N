@@ -112,11 +112,20 @@ def run_scenario(scenario: dict[str, Any]) -> list[str]:
     expect = scenario["expect"]
     scores = aggregate_scores(state)
     overall = overall_score(scores)
-    recommendation = recommendation_from_score(overall)
+    recommendation = recommendation_from_score(
+        overall,
+        assessed_count=len(scores),
+        competency_count=len(state.session.competencies),
+        ended_early=state.session.status == "ended_early",
+    )
     failures: list[str] = []
 
     if state.completed is not expect["completed"]:
         failures.append(f"completed={state.completed}, expected {expect['completed']}")
+    if "ended_early" in expect:
+        ended = state.session.status == "ended_early"
+        if ended is not expect["ended_early"]:
+            failures.append(f"ended_early={ended}, expected {expect['ended_early']}")
     if state.answers_given < expect["min_turns"]:
         failures.append(f"only {state.answers_given} turns, minimum is {expect['min_turns']}")
     if expect.get("all_competencies_covered"):

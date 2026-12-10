@@ -12,9 +12,14 @@ $TURN_LOG
 
 Write a fair, specific report grounded ONLY in the evidence above.
 - "summary": 3-5 sentences on how the candidate performed and why.
-- "recommendation": exactly one of "hire", "maybe", "no-hire".
-- "strengths": 3-5 short, specific bullets.
-- "gaps": 2-5 short, specific bullets.
+- "recommendation": exactly one of "strong-hire", "hire", "maybe", "no-hire",
+  "inconclusive". Use "inconclusive" when too few competencies were assessed.
+- "strengths": 3-5 short, specific bullets. Cite the turn number(s) that support
+  each one, e.g. "API design (turns 1, 5): concrete rate-limiter design".
+- "gaps": 2-5 short, specific bullets. Cite the turn number(s) too.
+- Never claim timing, engagement or body language; only the transcript exists.
+- If every score is 2 or below, write "None demonstrated" instead of inventing
+  a strength.
 
 Do not invent evidence. Do not mention that you are an AI.
 Return ONLY valid JSON, with no prose and no markdown fences:

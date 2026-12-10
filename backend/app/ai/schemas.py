@@ -155,9 +155,16 @@ class TurnResult(_ForgivingModel):
     evaluation: Evaluation
     decision: Decision
     off_topic: bool = False
+    # A non-answer ("na", "d", "I don't know") is not the same as a tangent.
+    no_answer: bool = False
     why_note: str
     next_question: str = ""
+    # Which competency the next question targets. Code validates and may
+    # override this; the question may then be regenerated once to match.
+    next_competency: str = ""
     interview_complete: bool = False
+    # True when the interview stopped because the candidate gave no answers.
+    ended_early: bool = False
 
     @field_validator("decision", mode="before")
     @classmethod
@@ -166,14 +173,16 @@ class TurnResult(_ForgivingModel):
             v = v.strip().lower()
         return v
 
-    @field_validator("off_topic", "interview_complete", mode="before")
+    @field_validator(
+        "off_topic", "no_answer", "interview_complete", "ended_early", mode="before"
+    )
     @classmethod
     def _coerce_bool(cls, v: Any) -> Any:
         if isinstance(v, str):
             return v.strip().lower() in {"true", "1", "yes", "y"}
         return v
 
-    @field_validator("why_note", "next_question")
+    @field_validator("why_note", "next_question", "next_competency")
     @classmethod
     def _strip(cls, v: str) -> str:
         return v.strip()
@@ -189,6 +198,7 @@ class TurnLogEntry(_ForgivingModel):
     score: int = Field(ge=1, le=5)
     decision: Decision
     off_topic: bool = False
+    no_answer: bool = False
     why_note: str
     strengths: str = ""
     gaps: str = ""
@@ -235,6 +245,37 @@ class InterviewState(_ForgivingModel):
                 break
         return count
 
+    def followups_on(self, competency: str) -> int:
+        """Consecutive probe *or* redirect turns on a competency.
+
+        Redirects used to be invisible to the cap, so an off-topic loop could
+        repeat forever. Both count as a follow-up now.
+        """
+        count = 0
+        for entry in reversed(self.history):
+            if entry.competency == competency and entry.decision in (
+                Decision.probe,
+                Decision.redirect,
+            ):
+                count += 1
+            else:
+                break
+        return count
+
+    @property
+    def consecutive_no_answers(self) -> int:
+        """Non-answers at the tail of the transcript (3 ends the interview)."""
+        count = 0
+        for entry in reversed(self.history):
+            if entry.no_answer:
+                count += 1
+            else:
+                break
+        return count
+
+    def recent_scores(self, count: int) -> list[int]:
+        return [entry.score for entry in self.history[-count :]]
+
 
 class CompetencyScore(_ForgivingModel):
     """Aggregated result for one competency across the whole interview."""
@@ -255,28 +296,40 @@ class InterviewReport(_ForgivingModel):
     competencies: list[CompetencyScore]
     overall_score: float = Field(ge=1.0, le=5.0)
     summary: str
-    recommendation: str  # "hire" | "maybe" | "no-hire"
+    recommendation: str  # "strong-hire" | "hire" | "maybe" | "no-hire" | "inconclusive"
     strengths: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
+    # Coverage: how much of the role was actually assessed.
+    competency_count: int = 0
+    assessed_count: int = 0
+    not_assessed: list[str] = Field(default_factory=list)
+    ended_early: bool = False
 
     @field_validator("recommendation", mode="before")
     @classmethod
     def _normalise_recommendation(cls, v: Any) -> Any:
         if isinstance(v, str):
             v = v.strip().lower().replace("_", "-").replace(" ", "-")
-            if v in {"hire", "strong-hire", "yes"}:
+            if v in {"strong-hire", "stronghire"}:
+                return "strong-hire"
+            if v in {"hire", "yes"}:
                 return "hire"
             if v in {"no-hire", "nohire", "reject", "no"}:
                 return "no-hire"
             if v in {"maybe", "hold", "borderline"}:
                 return "maybe"
+            if v in {"inconclusive", "insufficient-evidence", "not-assessed"}:
+                return "inconclusive"
         return v
 
     @field_validator("recommendation")
     @classmethod
     def _valid_recommendation(cls, v: str) -> str:
-        if v not in {"hire", "maybe", "no-hire"}:
-            raise ValueError("recommendation must be hire, maybe or no-hire")
+        if v not in {"strong-hire", "hire", "maybe", "no-hire", "inconclusive"}:
+            raise ValueError(
+                "recommendation must be strong-hire, hire, maybe, no-hire "
+                "or inconclusive"
+            )
         return v
 
 

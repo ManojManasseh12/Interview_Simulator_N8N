@@ -78,4 +78,4 @@ def test_report_recommendation_normalisation():
         strengths=[],
         gaps=[],
     )
-    assert report.recommendation == "hire"
+    assert report.recommendation == "strong-hire"

@@ -45,9 +45,11 @@ def _format_history(history: list[TurnLogEntry]) -> str:
         return "(no previous turns)"
     blocks: list[str] = []
     for entry in history:
+        decision = getattr(entry.decision, "value", entry.decision)
+        marker = " | NO ANSWER" if entry.no_answer else " | OFF-TOPIC" if entry.off_topic else ""
         blocks.append(
             f"Turn {entry.turn_number} "
-            f"[{entry.competency} | score {entry.score} | decision {entry.decision}]"
+            f"[{entry.competency} | score {entry.score} | decision {decision}{marker}]"
         )
         blocks.append(f"Q: {entry.question}")
         blocks.append(f"A: {entry.answer}")
@@ -137,6 +139,35 @@ def render_turn_prompt(
         CURRENT_QUESTION=current_question,
         CANDIDATE_ANSWER=candidate_answer.strip(),
         SCHEMA=json.dumps(turn_result_json_schema(), indent=2),
+    )
+
+
+def render_question_prompt(
+    *,
+    job_title: str,
+    seniority: str,
+    competency: str,
+    gap: str,
+    previous_questions: list[str],
+    simpler: bool,
+) -> str:
+    """Prompt for a single replacement question on a fixed competency."""
+    previous = (
+        "\n".join(f"- {q}" for q in previous_questions if q.strip())
+        or "(none)"
+    )
+    return load_prompt("question_prompt.txt").safe_substitute(
+        JOB_TITLE=job_title,
+        SENIORITY=seniority,
+        COMPETENCY=competency,
+        GAP=gap.strip() or "none recorded",
+        PREVIOUS_QUESTIONS=previous,
+        SIMPLER=(
+            "The candidate has struggled twice. Ask a basic, concrete question "
+            "that gives them a fair chance."
+            if simpler
+            else "Write a normal difficulty question for this seniority."
+        ),
     )
 
 

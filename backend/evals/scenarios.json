@@ -128,5 +128,64 @@
       "first_decision": "redirect",
       "recommendation": "maybe"
     }
+  },
+  {
+    "name": "junk_answers_end_early",
+    "description": "Three non-answers in a row end the interview early with an inconclusive report.",
+    "setup": {
+      "job_title": "Backend Engineer",
+      "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
+      "seniority": "mid"
+    },
+    "turns": [
+      {"competency": "API design", "score": 4, "decision": "probe", "next_question": "Could you say more?"},
+      {"competency": "API design", "score": 4, "decision": "probe", "next_question": "Any concrete example?"},
+      {"competency": "API design", "score": 4, "decision": "probe", "next_question": ""}
+    ],
+    "answers": ["d", "na", "I don't know"],
+    "expect": {
+      "completed": true,
+      "ended_early": true,
+      "min_turns": 3,
+      "all_competencies_covered": false,
+      "off_topic_turns": 0,
+      "recommendation": "inconclusive"
+    }
+  },
+  {
+    "name": "mixed_candidate",
+    "description": "A mix of strong and weak answers across all competencies lands on Maybe.",
+    "setup": {
+      "job_title": "Backend Engineer",
+      "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
+      "seniority": "mid"
+    },
+    "turns": [
+      {"competency": "API design", "score": 4, "decision": "advance", "next_question": "How would you model payments?"},
+      {"competency": "Databases", "score": 4, "decision": "advance", "next_question": "How would you debug a slow query?"},
+      {"competency": "Debugging", "score": 2, "decision": "advance", "next_question": "How do you communicate an incident?"},
+      {"competency": "Communication", "score": 2, "decision": "escalate", "next_question": "How would you handle disagreement?"},
+      {"competency": "API design", "score": 4, "decision": "escalate", "next_question": "How would you scale writes?"},
+      {"competency": "Databases", "score": 3, "decision": "escalate", "next_question": "How would you isolate a flaky test?"},
+      {"competency": "Debugging", "score": 3, "decision": "escalate", "next_question": "How do you run an incident review?"},
+      {"competency": "Communication", "score": 4, "decision": "escalate", "next_question": "", "interview_complete": true}
+    ],
+    "answers": [
+      "I would use a token bucket in Redis with per-tenant limits.",
+      "I would add indexes and inspect the query plan.",
+      "Logs and metrics usually show it.",
+      "I would listen first and align on the goal.",
+      "I would add idempotency keys and a queue.",
+      "I would shard by customer id and add a cache.",
+      "I would bisect the change and add a regression test.",
+      "I would write a blameless post-mortem."
+    ],
+    "expect": {
+      "completed": true,
+      "min_turns": 8,
+      "all_competencies_covered": true,
+      "off_topic_turns": 0,
+      "recommendation": "maybe"
+    }
   }
 ]

@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     min_turns: int = Field(default=8, ge=1)
     max_turns: int = Field(default=10, ge=1)
     max_probes_per_competency: int = Field(default=3, ge=1)
+    # Consecutive non-answers that end the interview with an inconclusive report.
+    no_answer_limit: int = Field(default=3, ge=1)
 
     # ── Storage / app ─────────────────────────────────────────
     session_db_path: str = "data/interviews.sqlite"
@@ -155,6 +157,15 @@ class Settings(BaseSettings):
     def anthropic_api_key_effective(self) -> str:
         """Anthropic key, accepting the legacy ``CLAUDE_API_KEY`` alias."""
         return (self.anthropic_api_key or self.claude_api_key).strip()
+
+    def max_turns_for(self, competency_count: int) -> int:
+        """Turn budget: at least two slots per competency.
+
+        With five competencies the old fixed cap of ten forced some to be
+        skipped; ``max(10, 2 * n)`` guarantees room for every competency plus
+        at least one follow-up.
+        """
+        return max(self.max_turns, 2 * max(1, competency_count))
 
     @property
     def anthropic_model_effective(self) -> str:

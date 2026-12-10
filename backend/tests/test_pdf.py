@@ -44,3 +44,22 @@ def test_pdf_includes_turn_history():
     ]
     data = render_report_pdf(_report(), history)
     assert data.startswith(b"%PDF")
+
+
+def test_pdf_does_not_leak_enum_names():
+    history = [
+        TurnLogEntry(
+            turn_number=1,
+            competency="API design",
+            question="How would you rate limit?",
+            answer="With a counter.",
+            score=2,
+            decision="probe",
+            why_note="Vague on distributed counters.",
+        )
+    ]
+    data = render_report_pdf(_report(), history, compress=False)
+    # Python enum reprs must never reach the reader.
+    assert b"Decision." not in data
+    assert b"Seniority." not in data
+    assert b"decision probe" in data

@@ -358,6 +358,23 @@ class LLMClient:
                     f"LLM did not return valid JSON after one repair attempt: {second_error}"
                 ) from second_error
 
+    def write_question(
+        self,
+        *,
+        system: str,
+        messages: Sequence[Message],
+        max_tokens: int = 300,
+        temperature: float = 0.6,
+    ) -> str:
+        """Ask the model to write one question (used when a turn is regenerated)."""
+        data = self.json_object(
+            system=system,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        return str(data.get("next_question") or "").strip()
+
     def ping(self) -> str:
         """Cheap connectivity check used by setup/tests."""
         return self.text(

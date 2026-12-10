@@ -24,7 +24,11 @@ from app.ai.graph import (
     state_payload,
 )
 from app.ai.llm import LLMClient, LLMError
-from app.ai.prompts import render_setup_prompt, render_turn_prompt
+from app.ai.prompts import (
+    render_question_prompt,
+    render_setup_prompt,
+    render_turn_prompt,
+)
 from app.ai.schemas import (
     CandidateProfile,
     Competency,
@@ -66,6 +70,7 @@ class InterviewEngine:
             evaluate_turn=self._evaluate_turn,
             settings=self.settings,
             checkpointer=self._checkpointer,
+            write_question=self._write_question,
         )
 
     @property
@@ -323,7 +328,7 @@ class InterviewEngine:
             history=state.history,
             candidate_answer=answer,
             min_turns=self.settings.min_turns,
-            max_turns=self.settings.max_turns,
+            max_turns=self.settings.max_turns_for(len(state.session.competencies)),
         )
         try:
             data = self.client.json_object(
@@ -344,6 +349,45 @@ class InterviewEngine:
             return TurnResult.model_validate(data)
         except ValidationError as exc:
             raise InterviewError(f"Claude returned an invalid turn payload: {exc}") from exc
+
+    def _write_question(
+        self,
+        *,
+        state: InterviewState,
+        competency: str,
+        gap: str,
+        simpler: bool,
+        previous: list[str] | None = None,
+    ) -> str:
+        """Write a replacement question for the scheduler's chosen competency.
+
+        Only called after a validation failure (wrong topic, duplicate, too
+        long, or a needed simpler scaffold). Clients without this capability
+        fall back to the deterministic template in ``rules``.
+        """
+        writer = getattr(self.client, "write_question", None)
+        if not callable(writer):
+            return ""
+        prompt = render_question_prompt(
+            job_title=state.session.job_title,
+            seniority=state.session.seniority.value,
+            competency=competency,
+            gap=gap,
+            previous_questions=previous or [],
+            simpler=simpler,
+        )
+        try:
+            return writer(
+                system=prompt,
+                messages=[
+                    {"role": "user", "content": "Write the next question now."}
+                ],
+                max_tokens=300,
+                temperature=0.6,
+            )
+        except LLMError as exc:
+            logger.warning("Question regeneration failed: %s", exc)
+            return ""
 
     @staticmethod
     def _parse_competencies(raw: object) -> list[Competency]:

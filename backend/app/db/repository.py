@@ -136,10 +136,14 @@ class InterviewRepository:
         now = utcnow()
         payload = state.model_dump(mode="json")
         if state.completed:
-            status = "complete"
+            status = (
+                state.session.status
+                if state.session.status in {"complete", "ended_early"}
+                else "complete"
+            )
         else:
             status = state.session.status or "in_progress"
-            if status not in {"invited", "in_progress", "complete", "expired"}:
+            if status not in {"invited", "in_progress", "complete", "expired", "ended_early"}:
                 status = "in_progress"
 
         with self._engine.begin() as connection:

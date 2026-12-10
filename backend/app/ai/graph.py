@@ -24,7 +24,12 @@ from typing import Any, Literal, TypedDict
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from app.ai.rules import apply_rules
+from app.ai.rules import (
+    apply_rules,
+    fallback_question,
+    question_too_long,
+    truncate_question,
+)
 from app.ai.schemas import InterviewState, TurnLogEntry, TurnResult
 from app.core.config import Settings, get_settings
 
@@ -47,6 +52,8 @@ class InterviewGraphState(TypedDict, total=False):
     # Evaluation + rules
     result: dict[str, Any] | None
     rule_notes: list[str]
+    regenerate_question: bool
+    simpler_question: bool
 
     # Routing / output
     next_competency: str
@@ -104,12 +111,16 @@ def evaluate_node(payload: InterviewGraphState, *, evaluate_turn) -> dict[str, A
 def apply_rules_node(payload: InterviewGraphState, *, settings: Settings) -> dict[str, Any]:
     state = _interview_state(payload)
     result = TurnResult.model_validate(payload["result"])
-    outcome = apply_rules(result, state, settings)
+    outcome = apply_rules(
+        result, state, settings, answer=payload.get("answer")
+    )
     for note in outcome.notes:
         logger.info("Rule override (turn %d): %s", state.turn_number, note)
     return {
         "result": outcome.result.model_dump(mode="json"),
         "rule_notes": outcome.notes,
+        "regenerate_question": outcome.regenerate_question,
+        "simpler_question": outcome.simpler_question,
     }
 
 
@@ -122,24 +133,81 @@ def _untouched_after_current(payload: InterviewGraphState) -> list[str]:
 
 
 def advance_node(payload: InterviewGraphState) -> dict[str, Any]:
-    untouched = _untouched_after_current(payload)
     result = TurnResult.model_validate(payload["result"])
+    if result.next_competency:
+        return {"next_competency": result.next_competency}
+    untouched = _untouched_after_current(payload)
     return {"next_competency": untouched[0] if untouched else result.evaluation.competency}
 
 
 def probe_node(payload: InterviewGraphState) -> dict[str, Any]:
     result = TurnResult.model_validate(payload["result"])
-    return {"next_competency": result.evaluation.competency}
+    return {
+        "next_competency": result.next_competency or result.evaluation.competency
+    }
 
 
 def escalate_node(payload: InterviewGraphState) -> dict[str, Any]:
     result = TurnResult.model_validate(payload["result"])
-    return {"next_competency": result.evaluation.competency}
+    return {
+        "next_competency": result.next_competency or result.evaluation.competency
+    }
 
 
 def redirect_node(payload: InterviewGraphState) -> dict[str, Any]:
     result = TurnResult.model_validate(payload["result"])
-    return {"next_competency": result.evaluation.competency}
+    return {
+        "next_competency": result.next_competency or result.evaluation.competency
+    }
+
+
+def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, Any]:
+    """Regenerate the question once when the scheduler asked for it.
+
+    The code, not the model, owns the target competency. When the model's
+    question drifted (wrong topic, a repeat, too long, or a needed scaffold) we
+    ask it to write a fresh one for that exact competency.
+    """
+    state = _interview_state(payload)
+    result = TurnResult.model_validate(payload["result"])
+    if result.interview_complete:
+        result.next_question = ""
+        return {"result": result.model_dump(mode="json")}
+
+    competency = (
+        payload.get("next_competency")
+        or result.next_competency
+        or result.evaluation.competency
+    )
+    needs_rewrite = bool(
+        payload.get("regenerate_question") or payload.get("simpler_question")
+    )
+    question = result.next_question.strip()
+
+    if needs_rewrite and callable(write_question):
+        try:
+            question = write_question(
+                state=state,
+                competency=competency,
+                gap=result.evaluation.gaps,
+                simpler=bool(payload.get("simpler_question")),
+                previous=[
+                    state.current_question,
+                    *(entry.question for entry in state.history),
+                ],
+            ) or question
+        except Exception:  # noqa: BLE001 - a rewrite must never fail the turn
+            logger.warning("Question regeneration failed", exc_info=True)
+
+    if not question or question_too_long(question):
+        if not question:
+            question = fallback_question(state, competency)
+        else:
+            question = truncate_question(question)
+
+    result.next_question = question
+    result.next_competency = competency
+    return {"result": result.model_dump(mode="json")}
 
 
 def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
@@ -154,12 +222,15 @@ def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
         score=result.evaluation.score,
         decision=result.decision,
         off_topic=result.off_topic,
+        no_answer=result.no_answer,
         why_note=result.why_note,
         strengths=result.evaluation.strengths,
         gaps=result.evaluation.gaps,
     )
     state.history.append(entry)
     state.completed = result.interview_complete
+    if state.completed:
+        state.session.status = "ended_early" if result.ended_early else "complete"
 
     next_competency = payload.get("next_competency") or entry.competency
     if not state.completed:
@@ -193,6 +264,7 @@ def build_interview_graph(
     evaluate_turn,
     settings: Settings | None = None,
     checkpointer=None,
+    write_question=None,
 ):
     """Compile the per-turn graph. ``evaluate_turn`` is the engine's LLM call."""
     settings = settings or get_settings()
@@ -208,6 +280,9 @@ def build_interview_graph(
     builder.add_node("probe", probe_node)
     builder.add_node("escalate", escalate_node)
     builder.add_node("redirect", redirect_node)
+    builder.add_node(
+        "ask", lambda state: ask_node(state, write_question=write_question)
+    )
     builder.add_node("commit", commit_node)
 
     builder.add_edge(START, "evaluate")
@@ -223,7 +298,8 @@ def build_interview_graph(
         },
     )
     for branch in ("advance", "probe", "escalate", "redirect"):
-        builder.add_edge(branch, "commit")
+        builder.add_edge(branch, "ask")
+    builder.add_edge("ask", "commit")
     builder.add_edge("commit", END)
 
     return builder.compile(checkpointer=checkpointer)
