@@ -198,6 +198,10 @@ Open <http://localhost:3000>. The frontend calls the backend at
 For Supabase Postgres, JWT auth, rate limits and Docker, see
 [`docs/supabase-setup.md`](docs/supabase-setup.md) and [`docs/api.md`](docs/api.md).
 
+Optional: read-aloud uses the voices installed on your device; on Linux you can
+register a local Piper voice with speech-dispatcher for more natural speech.
+See [`docs/voice-plan.md`](docs/voice-plan.md).
+
 ### Run locally without the API (legacy Streamlit)
 
 ```bash
