@@ -3,11 +3,11 @@
 Status: Stage 1 streaming voice is implemented behind
 `VOICE_STREAM_ENABLED=false`. Backend transcription, configured-provider
 fallback, the browser voice hook, question text-to-speech, microphone controls,
-consent, and editable transcript review are implemented. A real Groq batch
-transcription has been exercised (results below). Live Deepgram streaming and
-the real Firefox/Chrome microphone flows still need manual QA before the feature
-is called done. The interview engine, scoring, scheduling, report, and PDF
-remain unchanged.
+consent, and editable transcript review are implemented. Real Groq batch and
+Deepgram live streaming have been exercised (results below). The real
+Firefox/Chrome microphone flows still need manual QA before the feature is
+called done. The interview engine, scoring, scheduling, report, and PDF remain
+unchanged.
 
 The checklist below records the original plan; inspect the current sources
 before treating an item as outstanding. Provider keys are optional and the
@@ -140,14 +140,14 @@ test calls a live provider.
 | Date | Path | Setup | Result |
 |---|---|---|---|
 | 2026-12-12 | Batch STT (Groq) | 10.5 s Piper WAV, `whisper-large-v3-turbo`, real `GROQ_API_KEY` | 520 ms; transcript correct except technical terms spoken oddly ("idempotent" → "eyed potent", "Redis" → "Reedy's"). Confirms provider, timeout, and normalization work against the live API. |
-| pending | Live streaming (Deepgram) | Needs `DEEPGRAM_API_KEY` | Not run: no key configured here. |
+| 2026-12-12 | Live streaming (Deepgram) | 10.5 s PCM16 16 kHz clip, `nova-3`, real `DEEPGRAM_API_KEY` | Adapter: 891 ms connect, 8 partials, 3 cumulative finals, final flush ~500 ms after `Finalize`. Full `WS /ws/voice`: `ready` → 8 partials → finals → `done` in 12.8 s, no error. Same technical-term substitutions as batch. |
 | pending | Browser mic | Firefox + Chrome, allow/deny, headphones/speakers, AudioWorklet | Not run: needs manual interaction. |
 
 ### Known limits / manual QA still required
 
-- Live Deepgram calls were not made in this environment; set
-  `DEEPGRAM_API_KEY` and `VOICE_STREAM_ENABLED=true`, then record a short
-  utterance and confirm partial → final → done.
+- Live Deepgram calls now work in this environment; the automated relay tests
+  still use fake providers. Re-run the live check after provider configuration
+  changes.
 - Browser permission behaviour and AudioWorklet availability differ by browser
   and OS. Manually check Chrome and Firefox, allowing and denying the mic, with
   headphones and speakers, plus the Firefox server-upload fallback.

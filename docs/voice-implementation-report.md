@@ -87,8 +87,11 @@ fails, typing still works.
 - Real Groq batch transcription was exercised with a generated speech clip:
   520 ms latency, transcript accurate apart from technical terms spoken oddly
   by the synthesizer.
-- Live Deepgram streaming and real Firefox/Chrome microphone flows (permission
-  allow/deny, AudioWorklet, headphones/speakers) are still pending and are
-  tracked in `docs/voice-plan.md`.
-- The feature should not be described as finished until those manual checks are
-  recorded.
+- Real Deepgram live streaming was exercised end-to-end through `WS /ws/voice`:
+  `ready` → partials → cumulative finals → `done`, with no errors and a
+  ~500 ms final flush after stop.
+- Real Firefox/Chrome microphone flows (permission allow/deny, AudioWorklet,
+  headphones/speakers, upload fallback) are still pending and are tracked in
+  `docs/voice-plan.md`.
+- The feature should not be described as finished until those browser checks
+  are recorded.
