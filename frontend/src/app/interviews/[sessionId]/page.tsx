@@ -21,6 +21,8 @@ import {
   type TurnLog,
 } from "@/lib/api";
 import { useAuth } from "@/components/auth-provider";
+import { QuestionToolbar } from "@/components/QuestionToolbar";
+import { VoiceAnswerInput } from "@/components/VoiceAnswerInput";
 import { getAccessToken } from "@/lib/supabase";
 import { VOICE_ENABLED, useVoice } from "@/lib/use-voice";
 
@@ -496,93 +498,12 @@ export default function InterviewPage() {
                     ? ` · ${session.current_competency}`
                     : ""}
                 </p>
-                {voice.ttsSupported && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        voice.speaking
-                          ? voice.stopSpeaking()
-                          : voice.speak(session.current_question)
-                      }
-                      aria-label={
-                        voice.speaking
-                          ? "Stop reading the question aloud"
-                          : "Read the question aloud"
-                      }
-                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                    >
-                      {voice.speaking ? "Stop reading" : "Read question"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={voice.toggleMuted}
-                      aria-pressed={voice.muted}
-                      aria-label={voice.muted ? "Unmute question audio" : "Mute question audio"}
-                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                    >
-                      {voice.muted ? "Unmute" : "Mute"}
-                    </button>
-                    <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
-                      Speed
-                      <select
-                        value={voice.rate}
-                        onChange={(event) =>
-                          voice.setReadingRate(Number(event.target.value))
-                        }
-                        aria-label="Question reading speed"
-                        className="rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-700 outline-none transition-colors focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-                      >
-                        <option value={0.75}>0.75×</option>
-                        <option value={0.9}>0.9×</option>
-                        <option value={1}>1×</option>
-                        <option value={1.15}>1.15×</option>
-                        <option value={1.3}>1.3×</option>
-                        <option value={1.5}>1.5×</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
-                      Voice
-                      <select
-                        value={voice.selectedVoiceURI}
-                        onChange={(event) =>
-                          voice.setSelectedVoice(event.target.value)
-                        }
-                        aria-label="Question reading voice"
-                        title="Voices are provided by your browser and operating system"
-                        className="max-w-[18rem] rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-700 outline-none transition-colors focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-                      >
-                        <option value="">Default voice</option>
-                        {voice.voices.map((option) => (
-                          <option key={option.voiceURI} value={option.voiceURI}>
-                            {option.name} — {option.lang}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={voice.previewVoice}
-                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                    >
-                      Preview
-                    </button>
-                    <span className="text-zinc-500 dark:text-zinc-500">
-                      {voice.voices.length > 0
-                        ? `${voice.voices.length} voices`
-                        : "Loading voices…"}
-                    </span>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
-                      <input
-                        type="checkbox"
-                        checked={autoRead}
-                        onChange={(event) => setAutoRead(event.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600"
-                      />
-                      Auto-read
-                    </label>
-                  </div>
-                )}
+                <QuestionToolbar
+                  question={session.current_question}
+                  autoRead={autoRead}
+                  onAutoReadChange={setAutoRead}
+                  voice={voice}
+                />
               </div>
               <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-zinc-900 dark:text-zinc-50">
                 {session.current_question}
@@ -595,109 +516,7 @@ export default function InterviewPage() {
                 >
                   Your answer
                 </label>
-                {(voice.canRecord ||
-                  voice.error ||
-                  voice.consentRequired) && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    {voice.canRecord && !voice.consentRequired && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            voice.recording ? voice.stop() : void voice.start()
-                          }
-                          disabled={submitting || voice.busy}
-                          aria-pressed={voice.recording}
-                          className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                        >
-                          {voice.recording
-                            ? voice.streaming
-                              ? "Stop and use transcript"
-                              : "Stop recording"
-                            : voice.transcribing
-                              ? voice.streaming
-                                ? "Finishing transcript…"
-                                : "Transcribing…"
-                              : "Answer with microphone"}
-                        </button>
-                        {voice.recording && (
-                          <button
-                            type="button"
-                            onClick={voice.cancel}
-                            disabled={submitting}
-                            className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                          >
-                            Cancel recording
-                          </button>
-                        )}
-                      </>
-                    )}
-                    <span
-                      aria-live="polite"
-                      className="text-xs text-zinc-500 dark:text-zinc-400"
-                    >
-                      {voice.status === "listening" &&
-                        (voice.streaming
-                          ? `Live listening. Speech is added to your answer; stop when done (up to ${Math.max(
-                              1,
-                              Math.round(voice.streamMaxSeconds / 60),
-                            )} min). Editing unlocks when you stop.`
-                          : "Listening. Stop to review your answer.")}
-                      {voice.status === "transcribing" &&
-                        (voice.streaming
-                          ? "Finishing the transcript…"
-                          : "Transcribing your recording…")}
-                      {voice.status === "review" &&
-                        "Transcript added below. Review or edit it before submitting."}
-                    </span>
-                    {voice.consentRequired && (
-                      <div className="w-full rounded-lg border border-zinc-300 bg-zinc-50 p-3 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-                        <p className="font-medium text-zinc-900 dark:text-zinc-100">
-                          Before using the microphone
-                        </p>
-                        <p className="mt-1 leading-5">
-                          Your speech is sent to{" "}
-                          <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                            {voice.audioDestination ?? "a transcription provider"}
-                          </span>{" "}
-                          for transcription, so you can review and edit the text.
-                          This app doesn&apos;t store the audio, but the
-                          provider&apos;s own retention policy applies. Nothing is
-                          submitted until you press Submit answer.
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void voice.grantConsentAndStart()}
-                            className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white transition-colors hover:bg-emerald-500"
-                          >
-                            Allow microphone
-                          </button>
-                          <button
-                            type="button"
-                            onClick={voice.dismissConsent}
-                            className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                          >
-                            Not now
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {voice.liveTranscript && !voice.streaming && (
-                      <p className="w-full text-sm text-zinc-600 dark:text-zinc-400">
-                        {voice.liveTranscript}
-                      </p>
-                    )}
-                    {voice.error && (
-                      <p
-                        role="alert"
-                        className="w-full text-sm text-red-700 dark:text-red-300"
-                      >
-                        {voice.error}
-                      </p>
-                    )}
-                  </div>
-                )}
+                <VoiceAnswerInput voice={voice} submitting={submitting} />
                 <textarea
                   id="answer"
                   value={answer}
