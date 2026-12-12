@@ -10,7 +10,16 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import Response as FastAPIResponse
 
 from app.ai.interviewer import InterviewEngine, InterviewError
@@ -23,6 +32,16 @@ from app.core.config import Settings
 from app.db.repository import InterviewRepository
 from app.services.n8n_client import N8NClient, N8NError
 from app.services.pdf import render_report_pdf
+from app.services.voice import (
+    VoiceClient,
+    VoiceEmpty,
+    VoiceError,
+    VoiceRateLimited,
+    VoiceTooLarge,
+    VoiceTooLong,
+    VoiceUnavailable,
+    VoiceUnsupported,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +212,80 @@ def submit_answer(
         completed=state.completed,
         next_question=state.current_question,
     )
+
+
+@router.post("/{session_id}/transcribe")
+async def transcribe_answer(
+    session_id: str,
+    audio: UploadFile = File(...),
+    duration_ms: int | None = Form(default=None),
+    repository: InterviewRepository = Depends(get_repository),
+    settings: Settings = Depends(get_app_settings),
+    _: dict = Depends(require_session_access),
+) -> dict:
+    """Turn a short audio clip into text for the existing answer box.
+
+    Voice is an input method only: the transcript is returned to the browser,
+    where the candidate can edit it before submitting through ``/answers``.
+    Nothing here changes the interview state, and audio is never stored.
+    """
+    state = _load_or_404(repository, session_id)
+    if state.completed:
+        raise HTTPException(status_code=409, detail="Interview is already complete")
+    if settings.voice_stt_mode == "browser":
+        raise HTTPException(
+            status_code=503,
+            detail="Server transcription is turned off. You can type your answer.",
+        )
+
+    payload = await audio.read()
+    content_type = audio.content_type or ""
+
+    try:
+        result = VoiceClient(settings=settings).transcribe(
+            payload, content_type, duration_ms=duration_ms
+        )
+    except VoiceTooLarge as exc:
+        raise HTTPException(
+            status_code=413,
+            detail="That recording is too large. Keep it under a couple of minutes.",
+        ) from exc
+    except VoiceUnsupported as exc:
+        raise HTTPException(
+            status_code=415,
+            detail="That audio format is not supported. Please type your answer.",
+        ) from exc
+    except (VoiceEmpty, VoiceTooLong) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except VoiceRateLimited as exc:
+        logger.warning("All configured speech-to-text providers are rate-limited")
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Transcription is rate-limited right now. Please wait and try "
+                "again, or type your answer."
+            ),
+        ) from exc
+    except VoiceUnavailable as exc:
+        logger.warning("Voice transcription unavailable: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="We couldn't transcribe that. Please type it or retry.",
+        ) from exc
+    except VoiceError as exc:
+        logger.warning("Voice transcription failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="We couldn't transcribe that. Please type it or retry.",
+        ) from exc
+
+    logger.info(
+        "Transcribed %d bytes for session %s with %s",
+        len(payload),
+        session_id,
+        result.provider,
+    )
+    return {"text": result.text, "provider": result.provider}
 
 
 def _get_report(

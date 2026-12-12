@@ -67,6 +67,49 @@ class Settings(BaseSettings):
     llm_provider_order: str = "anthropic,groq,gemini,mistral"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
 
+    # ── Voice (speech-to-text for answers) ────────────────────
+    # Voice is an input layer only: it turns audio into the same text answer
+    # the interview engine already scores. ``auto`` prefers streaming, then a
+    # server provider, then the browser Web Speech API. ``browser`` skips the
+    # server entirely; ``server`` forces a server provider (and still allows
+    # streaming, which is the lowest-latency server path).
+    voice_stt_mode: str = Field(default="auto", pattern="^(auto|browser|server)$")
+    voice_max_seconds: int = Field(default=120, ge=5, le=600)
+    voice_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024)
+    voice_provider_order: str = "groq,openai,deepgram"
+    voice_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Reuse the existing GROQ key for Whisper; OpenAI/Deepgram are optional.
+    groq_transcribe_model: str = "whisper-large-v3-turbo"
+    openai_api_key: str = ""
+    openai_transcribe_model: str = "gpt-4o-mini-transcribe"
+    deepgram_api_key: str = ""
+    deepgram_transcribe_model: str = "nova-3"
+
+    # ── Live streaming speech-to-text (Stage 1) ───────────────
+    # The browser streams mono PCM16 over a short-lived ticket-protected
+    # WebSocket; the backend relays it to the provider. Disabled by default so
+    # existing deployments keep the push-to-talk upload path until QA is done.
+    voice_stream_enabled: bool = False
+    voice_stream_provider: str = Field(
+        default="deepgram", pattern="^(deepgram)$"
+    )
+    voice_stream_sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    voice_stream_max_seconds: int = Field(default=120, ge=1, le=600)
+    voice_stream_max_frame_bytes: int = Field(
+        default=32 * 1024, ge=320, le=1_000_000
+    )
+    voice_stream_idle_timeout_seconds: float = Field(default=20.0, gt=0)
+    voice_stream_finalize_timeout_seconds: float = Field(default=2.0, gt=0)
+    # Hard cap on simultaneous voice sockets per worker. 0 means unlimited.
+    voice_stream_max_concurrent: int = Field(default=50, ge=0)
+    # The socket authenticates with its first message, never a query string.
+    voice_stream_auth_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    voice_ticket_ttl_seconds: int = Field(default=30, ge=1, le=120)
+    deepgram_stream_model: str = "nova-3"
+    deepgram_stream_endpointing_ms: int = Field(default=300, ge=0, le=5000)
+    deepgram_stream_utterance_end_ms: int = Field(default=1000, ge=0, le=5000)
+    deepgram_stream_keepalive_seconds: float = Field(default=3.0, ge=1.0, le=10.0)
+
     # ── Backend selection ─────────────────────────────────────
     interview_backend: str = Field(default="local", pattern="^(local|n8n|api)$")
 
@@ -204,6 +247,46 @@ class Settings(BaseSettings):
         """True when at least one supported provider has a configured key."""
         return bool(self.configured_llm_providers)
 
+    @property
+    def configured_stt_providers(self) -> tuple[str, ...]:
+        """Speech-to-text providers with a configured key, in fallback order."""
+        api_keys = {
+            "groq": bool(self.groq_api_key.strip()),
+            "openai": bool(self.openai_api_key.strip()),
+            "deepgram": bool(self.deepgram_api_key.strip()),
+        }
+        order = tuple(
+            provider.strip().lower()
+            for provider in self.voice_provider_order.split(",")
+            if provider.strip()
+        )
+        unknown = set(order) - api_keys.keys()
+        if unknown:
+            raise ValueError(
+                f"Unsupported STT provider(s): {', '.join(sorted(unknown))}"
+            )
+        return tuple(
+            provider for provider in dict.fromkeys(order) if api_keys[provider]
+        )
+
+    @property
+    def has_stt_provider(self) -> bool:
+        """True when server-side transcription is available."""
+        return bool(self.configured_stt_providers)
+
+    @property
+    def voice_stream_available(self) -> bool:
+        """True when the live WebSocket relay has a usable provider key.
+
+        Deliberately returns a boolean only; the key never leaves this module
+        and is never included in health output.
+        """
+        if not self.voice_stream_enabled:
+            return False
+        if self.voice_stream_provider != "deepgram":
+            return False
+        return bool(self.deepgram_api_key.strip())
+
     def require_llm_key(self) -> None:
         """Raise a friendly error if no supported provider key is configured."""
         if not self.has_llm_key:
@@ -289,6 +372,19 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def voice_ws_origin_list(self) -> list[str]:
+        """Origins allowed to open the voice WebSocket.
+
+        CORS does not protect WebSockets, so the handshake checks ``Origin``
+        against the same allowlist plus the configured frontend origin.
+        """
+        origins = list(self.cors_origin_list)
+        frontend = self.frontend_origin
+        if frontend and frontend not in origins:
+            origins.append(frontend)
+        return origins
 
     @property
     def admin_email_set(self) -> set[str]:

@@ -28,5 +28,8 @@ fpdf2>=2.7.9
 # n8n webhook client
 requests>=2.32.0
 
+# Live voice WebSocket relay (optional Stage 1)
+websockets>=13
+
 # Testing / tooling
 pytest>=8.0.0
