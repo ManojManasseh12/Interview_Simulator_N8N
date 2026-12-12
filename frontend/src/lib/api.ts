@@ -70,6 +70,23 @@ export interface Health {
     max_turns: number;
     max_probes_per_competency: number;
   };
+  /** Present on backends that support optional voice input. */
+  voice?: {
+    stt_mode: "auto" | "browser" | "server";
+    server_available: boolean;
+    /** Provider names for the consent notice; never includes keys. */
+    providers?: string[];
+    max_seconds: number;
+    max_bytes: number;
+    /** Live WebSocket transcription capability (key is never exposed). */
+    streaming?: {
+      enabled: boolean;
+      provider: string | null;
+      sample_rate: number;
+      max_seconds: number;
+      max_frame_bytes: number;
+    };
+  };
 }
 
 export interface SessionSummary {
@@ -105,6 +122,25 @@ export interface Me {
 
 export interface AnswerCreate {
   answer: string;
+}
+
+export interface TranscriptionResult {
+  text: string;
+  provider: string;
+}
+
+export interface VoiceTicketInfo {
+  ticket: string;
+  expires_in: number;
+  sample_rate: number;
+  max_seconds: number;
+  max_frame_bytes: number;
+}
+
+/** Build the voice WebSocket URL. The ticket is sent in the first message. */
+export function voiceSocketUrl(): string {
+  const websocketBase = API_BASE_URL.replace(/^http/, "ws");
+  return `${websocketBase}/ws/voice`;
 }
 
 export interface Competency {
@@ -279,4 +315,67 @@ export const api = {
       { method: "DELETE" },
       token,
     ),
+
+  /**
+   * Mint a single-use ticket for the live voice WebSocket. The provider key
+   * stays on the backend; only this short-lived ticket reaches the browser.
+   */
+  createVoiceTicket: (sessionId: string, token?: string | null) =>
+    request<VoiceTicketInfo>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/voice-ticket`,
+      { method: "POST" },
+      token,
+    ),
+
+  /**
+   * Send a short audio clip to the backend for server-side transcription.
+   *
+   * Used when the browser has no Web Speech API (notably Firefox). The text is
+   * only returned to the caller; it is never submitted automatically.
+   */
+  transcribe: async (
+    sessionId: string,
+    audio: Blob,
+    token?: string | null,
+    durationMs?: number,
+  ): Promise<TranscriptionResult> => {
+    const form = new FormData();
+    const filename = audio.type.includes("mp4")
+      ? "answer.m4a"
+      : audio.type.includes("ogg")
+        ? "answer.ogg"
+        : audio.type.includes("wav")
+          ? "answer.wav"
+          : audio.type.includes("mpeg")
+            ? "answer.mp3"
+            : "answer.webm";
+    form.append("audio", audio, filename);
+    if (durationMs !== undefined) {
+      form.append("duration_ms", String(Math.max(0, Math.round(durationMs))));
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/transcribe`,
+      {
+        method: "POST",
+        // Never set Content-Type: the browser adds the multipart boundary.
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: form,
+        cache: "no-store",
+      },
+    );
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = (await response.json()) as { detail?: string };
+        if (body.detail) detail = body.detail;
+      } catch {
+        // Non-JSON error body; keep the status text.
+      }
+      throw new ApiError(`${response.status} ${detail}`, response.status);
+    }
+
+    return (await response.json()) as TranscriptionResult;
+  },
 };

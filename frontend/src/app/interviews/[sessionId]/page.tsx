@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/components/auth-provider";
 import { getAccessToken } from "@/lib/supabase";
+import { VOICE_ENABLED, useVoice } from "@/lib/use-voice";
 
 const DECISION_LABELS: Record<Decision, string> = {
   probe: "Probe",
@@ -101,6 +103,8 @@ export default function InterviewPage() {
   const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [reviewerView, setReviewerView] = useState(true);
+  const [autoRead, setAutoRead] = useState(false);
+  const answerRef = useRef("");
 
   const canSeeScores = canManage && reviewerView;
 
@@ -160,6 +164,7 @@ export default function InterviewPage() {
 
   function updateAnswer(value: string) {
     setAnswer(value);
+    answerRef.current = value;
     if (!draftKey) return;
     try {
       window.localStorage.setItem(draftKey, value);
@@ -168,12 +173,63 @@ export default function InterviewPage() {
     }
   }
 
+  const appendTranscript = useCallback(
+    (text: string) => {
+      const base = answerRef.current.trim();
+      updateAnswer(base ? `${base} ${text}` : text);
+    },
+    // updateAnswer only depends on the current draft key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftKey],
+  );
+
+  const replaceTranscript = useCallback(
+    (text: string) => {
+      updateAnswer(text);
+    },
+    // updateAnswer only depends on the current draft key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftKey],
+  );
+
+  const getAnswerDraft = useCallback(() => answerRef.current, []);
+
+  const voice = useVoice({
+    sessionId,
+    enabled:
+      VOICE_ENABLED &&
+      Boolean(session) &&
+      !session?.completed &&
+      session?.session.status !== "invited",
+    onTranscript: appendTranscript,
+    onStreamTranscript: replaceTranscript,
+    getBaseText: getAnswerDraft,
+  });
+
+  const currentQuestion = session?.current_question ?? "";
+  const { speak: speakQuestion, muted: voiceMuted } = voice;
+
+  // Keep the ref in sync when the draft is loaded or cleared without going
+  // through updateAnswer (initial load, successful submit).
+  useEffect(() => {
+    answerRef.current = answer;
+  }, [answer]);
+
+  // Auto-read is opt-in through a click, which also satisfies the browser's
+  // user-gesture requirement for speech synthesis.
+  useEffect(() => {
+    if (!autoRead || !currentQuestion || voiceMuted) return;
+    speakQuestion(currentQuestion);
+  }, [autoRead, currentQuestion, voiceMuted, speakQuestion]);
+
   async function submitAnswer(text: string) {
     const trimmed = text.trim();
     if (!trimmed || submitting) return;
 
     setAnswerError(null);
     setFailedAnswer(null);
+    voice.cancel();
+    voice.stopSpeaking();
     setSubmitting(true);
     try {
       const token = await getAccessToken();
@@ -433,12 +489,101 @@ export default function InterviewPage() {
             {lastTurn && <TurnFeedback turn={lastTurn} showScores={canSeeScores} />}
 
             <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Question {turnNumber}
-                {session.current_competency
-                  ? ` · ${session.current_competency}`
-                  : ""}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Question {turnNumber}
+                  {session.current_competency
+                    ? ` · ${session.current_competency}`
+                    : ""}
+                </p>
+                {voice.ttsSupported && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        voice.speaking
+                          ? voice.stopSpeaking()
+                          : voice.speak(session.current_question)
+                      }
+                      aria-label={
+                        voice.speaking
+                          ? "Stop reading the question aloud"
+                          : "Read the question aloud"
+                      }
+                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                    >
+                      {voice.speaking ? "Stop reading" : "Read question"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={voice.toggleMuted}
+                      aria-pressed={voice.muted}
+                      aria-label={voice.muted ? "Unmute question audio" : "Mute question audio"}
+                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                    >
+                      {voice.muted ? "Unmute" : "Mute"}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
+                      Speed
+                      <select
+                        value={voice.rate}
+                        onChange={(event) =>
+                          voice.setReadingRate(Number(event.target.value))
+                        }
+                        aria-label="Question reading speed"
+                        className="rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-700 outline-none transition-colors focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                      >
+                        <option value={0.75}>0.75×</option>
+                        <option value={0.9}>0.9×</option>
+                        <option value={1}>1×</option>
+                        <option value={1.15}>1.15×</option>
+                        <option value={1.3}>1.3×</option>
+                        <option value={1.5}>1.5×</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
+                      Voice
+                      <select
+                        value={voice.selectedVoiceURI}
+                        onChange={(event) =>
+                          voice.setSelectedVoice(event.target.value)
+                        }
+                        aria-label="Question reading voice"
+                        title="Voices are provided by your browser and operating system"
+                        className="max-w-[18rem] rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-700 outline-none transition-colors focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                      >
+                        <option value="">Default voice</option>
+                        {voice.voices.map((option) => (
+                          <option key={option.voiceURI} value={option.voiceURI}>
+                            {option.name} — {option.lang}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={voice.previewVoice}
+                      className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                    >
+                      Preview
+                    </button>
+                    <span className="text-zinc-500 dark:text-zinc-500">
+                      {voice.voices.length > 0
+                        ? `${voice.voices.length} voices`
+                        : "Loading voices…"}
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
+                      <input
+                        type="checkbox"
+                        checked={autoRead}
+                        onChange={(event) => setAutoRead(event.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600"
+                      />
+                      Auto-read
+                    </label>
+                  </div>
+                )}
+              </div>
               <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-zinc-900 dark:text-zinc-50">
                 {session.current_question}
               </p>
@@ -450,6 +595,109 @@ export default function InterviewPage() {
                 >
                   Your answer
                 </label>
+                {(voice.canRecord ||
+                  voice.error ||
+                  voice.consentRequired) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {voice.canRecord && !voice.consentRequired && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            voice.recording ? voice.stop() : void voice.start()
+                          }
+                          disabled={submitting || voice.busy}
+                          aria-pressed={voice.recording}
+                          className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                        >
+                          {voice.recording
+                            ? voice.streaming
+                              ? "Stop and use transcript"
+                              : "Stop recording"
+                            : voice.transcribing
+                              ? voice.streaming
+                                ? "Finishing transcript…"
+                                : "Transcribing…"
+                              : "Answer with microphone"}
+                        </button>
+                        {voice.recording && (
+                          <button
+                            type="button"
+                            onClick={voice.cancel}
+                            disabled={submitting}
+                            className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                          >
+                            Cancel recording
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <span
+                      aria-live="polite"
+                      className="text-xs text-zinc-500 dark:text-zinc-400"
+                    >
+                      {voice.status === "listening" &&
+                        (voice.streaming
+                          ? `Live listening. Speech is added to your answer; stop when done (up to ${Math.max(
+                              1,
+                              Math.round(voice.streamMaxSeconds / 60),
+                            )} min). Editing unlocks when you stop.`
+                          : "Listening. Stop to review your answer.")}
+                      {voice.status === "transcribing" &&
+                        (voice.streaming
+                          ? "Finishing the transcript…"
+                          : "Transcribing your recording…")}
+                      {voice.status === "review" &&
+                        "Transcript added below. Review or edit it before submitting."}
+                    </span>
+                    {voice.consentRequired && (
+                      <div className="w-full rounded-lg border border-zinc-300 bg-zinc-50 p-3 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                        <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                          Before using the microphone
+                        </p>
+                        <p className="mt-1 leading-5">
+                          Your speech is sent to{" "}
+                          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                            {voice.audioDestination ?? "a transcription provider"}
+                          </span>{" "}
+                          for transcription, so you can review and edit the text.
+                          This app doesn&apos;t store the audio, but the
+                          provider&apos;s own retention policy applies. Nothing is
+                          submitted until you press Submit answer.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void voice.grantConsentAndStart()}
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white transition-colors hover:bg-emerald-500"
+                          >
+                            Allow microphone
+                          </button>
+                          <button
+                            type="button"
+                            onClick={voice.dismissConsent}
+                            className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                          >
+                            Not now
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {voice.liveTranscript && !voice.streaming && (
+                      <p className="w-full text-sm text-zinc-600 dark:text-zinc-400">
+                        {voice.liveTranscript}
+                      </p>
+                    )}
+                    {voice.error && (
+                      <p
+                        role="alert"
+                        className="w-full text-sm text-red-700 dark:text-red-300"
+                      >
+                        {voice.error}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <textarea
                   id="answer"
                   value={answer}
@@ -459,6 +707,7 @@ export default function InterviewPage() {
                   maxLength={10_000}
                   required
                   disabled={submitting}
+                  readOnly={voice.recording && voice.streaming}
                   placeholder={
                     submitting
                       ? "Evaluating your answer…"
