@@ -134,6 +134,57 @@ def test_three_junk_answers_end_early_and_report_is_inconclusive():
     assert report.recommendation == "inconclusive"
     assert report.ended_early is True
     assert report.assessed_count < report.competency_count
+    assert report.strengths == ["None demonstrated"]
+    engine.close()
+
+
+def test_explicit_skip_is_deterministic_and_does_not_call_the_model():
+    client = FakeClient([_setup(), _turn(score=5)])
+    engine = InterviewEngine(
+        client=client,
+        settings=Settings(
+            _env_file=None,
+            min_turns=8,
+            max_turns=10,
+            langgraph_checkpoint_backend="memory",
+        ),
+    )
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+    state = engine.submit_answer(state, "I don't know", skip=True)
+
+    assert len(client.responses) == 1
+    assert state.history[0].no_answer is True
+    assert state.history[0].off_topic is False
+    assert state.history[0].score == 1
+    engine.close()
+
+
+def test_duplicate_competencies_are_removed_and_turn_budget_is_at_least_ten():
+    engine = InterviewEngine(
+        client=FakeClient([]),
+        settings=Settings(_env_file=None, langgraph_checkpoint_backend="memory"),
+    )
+    competencies = engine._parse_competencies(
+        [
+            {"name": "API design", "weight": 3},
+            {"name": "api DESIGN", "weight": 1},
+            {"name": "Databases", "weight": 2},
+            {"name": "Debugging", "weight": 2},
+            {"name": "Communication", "weight": 2},
+        ]
+    )
+    assert [item.name for item in competencies] == [
+        "API design",
+        "Databases",
+        "Debugging",
+        "Communication",
+    ]
+    assert engine.settings.max_turns_for(4) == 10
+    assert engine.settings.max_turns_for(6) == 12
     engine.close()
 
 
@@ -309,4 +360,6 @@ def test_strong_run_reaches_advance_and_escalate():
     decisions = {entry.decision for entry in state.history}
     assert Decision.advance in decisions
     assert Decision.escalate in decisions
+    report = build_report(state, client=FakeClient([]), settings=engine.settings)
+    assert report.recommendation == "hire"
     engine.close()

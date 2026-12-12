@@ -37,7 +37,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(authConfigured);
   const [email, setEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
-  const [role, setRole] = useState<Role | null>(null);
+  // When Supabase Auth is not configured, the backend is running in
+  // AUTH_DISABLED mode and exposes a local admin, so resolve the role
+  // immediately. With Supabase, keep it null until /api/me answers.
+  const [role, setRole] = useState<Role | null>(authConfigured ? null : "admin");
   const [sessionId, setSessionId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -98,10 +101,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void bootstrap();
 
     const { data } = client.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
       setEmail(session?.user.email ?? null);
       setUserId(session?.user.id ?? null);
-      void applySession(session?.access_token ?? null);
-      setLoading(false);
+      setLoading(true);
+      void applySession(session?.access_token ?? null).finally(() => {
+        if (active) setLoading(false);
+      });
     });
 
     return () => {

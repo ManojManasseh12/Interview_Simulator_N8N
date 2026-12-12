@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.core.auth import create_access_token
+from app.core.ratelimit import is_limited
 from tests.api_helpers import auth_header
 
 SESSION_BODY = {
@@ -73,6 +74,24 @@ def test_report_before_completion_is_conflict(api_factory):
     assert response.status_code == 409
 
 
+def test_skip_endpoint_records_no_answer_without_transcription_or_evaluation(api_factory):
+    api = api_factory()
+    created = api.client.post("/api/sessions", json=SESSION_BODY)
+    session_id = created.json()["session"]["session_id"]
+
+    response = api.client.post(
+        f"/api/sessions/{session_id}/answers",
+        json={"skip": True},
+    )
+
+    assert response.status_code == 200
+    turn = response.json()["turn"]
+    assert turn["answer"] == "I don't know"
+    assert turn["no_answer"] is True
+    assert turn["off_topic"] is False
+    assert turn["score"] == 1
+
+
 def test_unknown_session_is_404(api_factory):
     api = api_factory()
     assert api.client.get("/api/sessions/INT-NOPE").status_code == 404
@@ -85,7 +104,7 @@ def test_provider_failure_returns_friendly_message(api_factory, monkeypatch):
     created = api.client.post("/api/sessions", json=SESSION_BODY)
     session_id = created.json()["session"]["session_id"]
 
-    def boom(state, answer):
+    def boom(state, answer, *, skip=False):
         raise InterviewError(
             "All configured LLM providers failed (anthropic: credit balance is too "
             "low; groq: 429; gemini: 503; mistral: 402)"
@@ -97,9 +116,12 @@ def test_provider_failure_returns_friendly_message(api_factory, monkeypatch):
     )
     assert response.status_code == 502
     detail = response.json()["detail"]
-    assert detail == "We couldn't evaluate your answer. Please retry in a moment."
-    assert "anthropic" not in detail.lower()
-    assert "402" not in detail
+    assert detail == {
+        "message": "We couldn't evaluate your answer. Please retry.",
+        "code": "evaluation_failed",
+    }
+    assert "anthropic" not in str(detail).lower()
+    assert "402" not in str(detail)
 
 
 def test_authentication_is_required_when_enabled(api_factory):
@@ -188,3 +210,9 @@ def test_rate_limit_returns_429_with_retry_after(api_factory):
     assert limited.status_code == 429
     assert limited.headers["retry-after"] == "30"
     assert "Too many requests" in limited.json()["detail"]
+
+
+def test_start_and_transcribe_paths_are_rate_limited():
+    assert is_limited("POST", "/api/sessions/INT-1/start") is True
+    assert is_limited("POST", "/api/sessions/INT-1/transcribe") is True
+    assert is_limited("GET", "/api/sessions/INT-1") is False

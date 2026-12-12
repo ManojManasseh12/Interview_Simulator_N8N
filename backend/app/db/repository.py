@@ -219,30 +219,59 @@ class InterviewRepository:
             return None
         return InterviewState.model_validate(row.state)
 
-    def list_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_sessions(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        q: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent sessions, optionally searched, filtered and paginated.
+
+        Free-text search spans the session id, role and candidate fields, so it
+        is applied in Python after the ordered read. Status and pagination stay
+        simple and deterministic; a very large deployment should move search to
+        an indexed column (noted in the README limitations).
+        """
+        query = select(sessions).order_by(
+            sessions.c.updated_at.desc(), sessions.c.session_id
+        )
+        if status:
+            query = query.where(sessions.c.status == status)
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                select(sessions).order_by(sessions.c.updated_at.desc()).limit(limit)
-            ).fetchall()
+            rows = connection.execute(query).fetchall()
+
+        needle = (q or "").strip().lower()
         summaries: list[dict[str, Any]] = []
         for row in rows:
             state = row.state or {}
             session = state.get("session", {}) if isinstance(state, dict) else {}
-            summaries.append(
-                {
-                    "session_id": row.session_id,
-                    "job_title": row.job_title,
-                    "seniority": row.seniority,
-                    "status": row.status,
-                    "turns": len(state.get("history", [])),
-                    "candidate_name": session.get("candidate_name", ""),
-                    "candidate_email": session.get("candidate_email", ""),
-                    "updated_at": row.updated_at.isoformat()
-                    if row.updated_at
-                    else None,
-                }
-            )
-        return summaries
+            summary = {
+                "session_id": row.session_id,
+                "job_title": row.job_title,
+                "seniority": row.seniority,
+                "status": row.status,
+                "turns": len(state.get("history", [])),
+                "candidate_name": session.get("candidate_name", ""),
+                "candidate_email": session.get("candidate_email", ""),
+                "updated_at": row.updated_at.isoformat()
+                if row.updated_at
+                else None,
+            }
+            if needle:
+                haystack = " ".join(
+                    str(summary.get(key) or "")
+                    for key in (
+                        "session_id",
+                        "job_title",
+                        "candidate_name",
+                        "candidate_email",
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            summaries.append(summary)
+        return summaries[offset : offset + limit]
 
     def delete_session(self, session_id: str) -> bool:
         with self._engine.begin() as connection:

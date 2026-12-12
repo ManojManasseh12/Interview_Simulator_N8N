@@ -130,6 +130,28 @@ def test_transcribe_rejects_large_audio(api_factory):
     assert response.status_code == 413
 
 
+def test_transcribe_rejects_oversize_before_calling_a_provider(
+    api_factory, monkeypatch
+):
+    api = api_factory(voice_max_bytes=1024, groq_api_key="test-groq")
+    session_id = _new_session(api)
+    calls = []
+
+    def provider_post(url, **kwargs):
+        calls.append(url)
+        raise AssertionError("provider must not be called for oversize audio")
+
+    monkeypatch.setattr(voice.requests, "post", provider_post)
+
+    response = api.client.post(
+        f"/api/sessions/{session_id}/transcribe",
+        files={"audio": ("answer.webm", b"x" * 2048, "audio/webm")},
+    )
+
+    assert response.status_code == 413
+    assert calls == []
+
+
 def test_transcribe_rejects_unsupported_type(api_factory):
     api = api_factory()
     session_id = _new_session(api)

@@ -29,6 +29,13 @@ from app.ai.prompts import (
     render_setup_prompt,
     render_turn_prompt,
 )
+from app.ai.rules import (
+    MAX_QUESTION_WORDS,
+    is_no_answer,
+    question_has_multiple_questions,
+    question_too_long,
+    truncate_question,
+)
 from app.ai.schemas import (
     CandidateProfile,
     Competency,
@@ -147,7 +154,11 @@ class InterviewEngine:
             session.seniority.value,
             len(competencies),
         )
-        return InterviewState(session=session, current_question=first_question)
+        return InterviewState(
+            session=session,
+            current_question=first_question,
+            current_competency=competencies[0].name,
+        )
 
     def create_invited_session(
         self,
@@ -271,6 +282,12 @@ class InterviewEngine:
         first_question = str(
             data.get("first_question") or "Tell me about your experience relevant to this role."
         ).strip()
+        if question_has_multiple_questions(first_question):
+            first_question = (
+                f"What is one example of {competencies[0].name.lower()} from your work?"
+            )
+        if question_too_long(first_question):
+            first_question = truncate_question(first_question, MAX_QUESTION_WORDS)
         return competencies, first_question
 
     @staticmethod
@@ -285,7 +302,9 @@ class InterviewEngine:
             ) from exc
 
     # ── one turn (Workflow B equivalent) ──────────────────────
-    def submit_answer(self, state: InterviewState, answer: str) -> InterviewState:
+    def submit_answer(
+        self, state: InterviewState, answer: str, *, skip: bool = False
+    ) -> InterviewState:
         """Evaluate ``answer`` and advance the state by one turn.
 
         The work is delegated to the LangGraph state machine
@@ -294,9 +313,10 @@ class InterviewEngine:
         if state.completed:
             raise InterviewError("This interview is already complete.")
 
-        clean_answer = answer.strip() or "(no answer given)"
+        clean_answer = "I don't know" if skip else answer.strip() or "(no answer given)"
         payload = state_payload(state)
         payload["answer"] = clean_answer
+        payload["skip"] = skip or is_no_answer(clean_answer)
         config = {
             "configurable": {"thread_id": state.session.session_id},
             "run_name": f"interview-turn-{state.turn_number}",
@@ -395,9 +415,14 @@ class InterviewEngine:
         if isinstance(raw, list):
             for item in raw[:6]:
                 try:
-                    competencies.append(Competency.model_validate(item))
+                    competency = Competency.model_validate(item)
                 except ValidationError:
                     continue
+                if all(
+                    existing.name.casefold() != competency.name.casefold()
+                    for existing in competencies
+                ):
+                    competencies.append(competency)
         # Guarantee the report has something to score against.
         index = 0
         while len(competencies) < 4:

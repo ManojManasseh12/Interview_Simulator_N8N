@@ -77,7 +77,9 @@ export default function AuthConfirmPage() {
         if (cancelled) return;
         setStatus("Signed in. Redirecting…");
         const next = url.searchParams.get("next") ?? "/sessions";
-        router.replace(next.startsWith("/") ? next : "/sessions");
+        const safeNext =
+          next.startsWith("/") && !next.startsWith("//") ? next : "/sessions";
+        router.replace(safeNext);
       } catch (err) {
         if (!cancelled) {
           setError(

@@ -17,6 +17,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -40,13 +41,25 @@ async function request<T>(
 
   if (!response.ok) {
     let detail = response.statusText;
+    let errorCode: string | undefined;
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body = (await response.json()) as {
+        detail?: string | { message?: string; code?: string };
+      };
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      } else if (body.detail) {
+        detail = body.detail.message ?? detail;
+        errorCode = body.detail.code;
+      }
     } catch {
       // Non-JSON error body; keep the status text.
     }
-    throw new ApiError(`${response.status} ${detail}`, response.status);
+    throw new ApiError(
+      `${response.status} ${detail}`,
+      response.status,
+      errorCode,
+    );
   }
 
   if (response.status === 204) {
@@ -122,6 +135,7 @@ export interface Me {
 
 export interface AnswerCreate {
   answer: string;
+  skip?: boolean;
 }
 
 export interface TranscriptionResult {
@@ -271,12 +285,17 @@ export const api = {
       token,
     ),
 
-  submitAnswer: (sessionId: string, answer: string, token?: string | null) =>
+  submitAnswer: (
+    sessionId: string,
+    answer: string,
+    token?: string | null,
+    skip = false,
+  ) =>
     request<TurnResponse>(
       `/api/sessions/${encodeURIComponent(sessionId)}/answers`,
       {
         method: "POST",
-        body: JSON.stringify({ answer } satisfies AnswerCreate),
+        body: JSON.stringify({ answer, skip } satisfies AnswerCreate),
       },
       token,
     ),

@@ -1,0 +1,3 @@
+# Legacy Streamlit UI only. The FastAPI/Next.js app does not need these.
+-r requirements.txt
+streamlit>=1.36.0

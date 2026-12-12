@@ -107,7 +107,14 @@ class SessionSetup(_ForgivingModel):
     def _at_least_one(cls, v: list[Competency]) -> list[Competency]:
         if not v:
             raise ValueError("at least one competency is required")
-        return v
+        unique: list[Competency] = []
+        seen: set[str] = set()
+        for competency in v:
+            key = competency.name.casefold()
+            if key not in seen:
+                unique.append(competency)
+                seen.add(key)
+        return unique
 
     @field_validator("candidate_name", "candidate_email")
     @classmethod
@@ -246,21 +253,20 @@ class InterviewState(_ForgivingModel):
         return count
 
     def followups_on(self, competency: str) -> int:
-        """Consecutive probe *or* redirect turns on a competency.
+        """Count probe and redirect turns on a competency.
 
         Redirects used to be invisible to the cap, so an off-topic loop could
-        repeat forever. Both count as a follow-up now.
+        repeat forever. Both count toward the competency's total follow-up cap.
         """
-        count = 0
-        for entry in reversed(self.history):
-            if entry.competency == competency and entry.decision in (
+        return sum(
+            1
+            for entry in self.history
+            if entry.competency == competency
+            and entry.decision in (
                 Decision.probe,
                 Decision.redirect,
-            ):
-                count += 1
-            else:
-                break
-        return count
+            )
+        )
 
     @property
     def consecutive_no_answers(self) -> int:

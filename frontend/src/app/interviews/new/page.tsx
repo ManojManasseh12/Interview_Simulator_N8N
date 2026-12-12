@@ -40,6 +40,42 @@ export default function NewInterviewPage() {
     }
   }, [role, sessionId, router]);
 
+  if (role === "candidate") {
+    return (
+      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
+        <h1 className="text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Your interview
+        </h1>
+        {sessionId ? (
+          <>
+            <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+              Opening the interview you were invited to…
+            </p>
+            <Link
+              href={`/interviews/${encodeURIComponent(sessionId)}`}
+              className="mt-6 inline-block rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            >
+              Open my interview
+            </Link>
+          </>
+        ) : (
+          <>
+            <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+              Only hiring managers can create interviews. You can open the
+              interview you were invited to from your sessions page.
+            </p>
+            <Link
+              href="/sessions"
+              className="mt-6 inline-block rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            >
+              Go to my sessions
+            </Link>
+          </>
+        )}
+      </main>
+    );
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;

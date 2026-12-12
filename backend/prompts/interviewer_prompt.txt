@@ -45,8 +45,8 @@ SENIORITY CALIBRATION
 HARD RULES
 - Never repeat a question or a topic already covered in the history. The
   scheduler rejects near-duplicates and will ask you to rewrite once.
-- Keep "next_question" to at most 40 words and ask ONE question, not a
-  five-part list.
+- Keep "next_question" to at most 40 words and ask ONE thing, not a
+  multi-part question or a five-part list.
 - If the answer is off-topic, set "off_topic": true and use decision "redirect".
   Score an off-topic answer 1.
 - If the answer is a non-answer (for example "na", "d", "I don't know", or an

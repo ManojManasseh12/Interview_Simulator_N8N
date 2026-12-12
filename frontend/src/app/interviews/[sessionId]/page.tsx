@@ -91,7 +91,8 @@ export default function InterviewPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
   const { role } = useAuth();
-  const canManage = role !== "candidate";
+  // Default to the candidate-safe UI until the backend has resolved the role.
+  const canManage = role === "admin";
 
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [report, setReport] = useState<InterviewReport | null>(null);
@@ -100,12 +101,17 @@ export default function InterviewPage() {
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [failedAnswer, setFailedAnswer] = useState<string | null>(null);
+  const [failedSkip, setFailedSkip] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [reviewerView, setReviewerView] = useState(true);
   const [autoRead, setAutoRead] = useState(false);
+  const [maxTurnsRule, setMaxTurnsRule] = useState(10);
+  // Captured once when the session loads, so invite-expiry checks never call
+  // Date.now() during render.
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const answerRef = useRef("");
 
   const canSeeScores = canManage && reviewerView;
@@ -124,6 +130,23 @@ export default function InterviewPage() {
 
   useEffect(() => {
     let cancelled = false;
+    void api
+      .health()
+      .then((health) => {
+        if (!cancelled && health.rules?.max_turns > 0) {
+          setMaxTurnsRule(health.rules.max_turns);
+        }
+      })
+      .catch(() => {
+        // Keep the default turn budget when /api/health is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
 
     async function load() {
       setLoadError(null);
@@ -132,6 +155,7 @@ export default function InterviewPage() {
         const data = await api.getSession(sessionId, token);
         if (cancelled) return;
         setSession(data);
+        setLoadedAt(Date.now());
         if (!data.completed) {
           try {
             setAnswer(
@@ -143,7 +167,7 @@ export default function InterviewPage() {
             setAnswer("");
           }
         }
-        if (data.completed && role !== "candidate") void loadReport(sessionId);
+        if (data.completed && role === "admin") void loadReport(sessionId);
       } catch (err) {
         if (!cancelled) {
           setLoadError(
@@ -224,18 +248,19 @@ export default function InterviewPage() {
     speakQuestion(currentQuestion);
   }, [autoRead, currentQuestion, voiceMuted, speakQuestion]);
 
-  async function submitAnswer(text: string) {
+  async function submitAnswer(text: string, skip = false) {
     const trimmed = text.trim();
     if (!trimmed || submitting) return;
 
     setAnswerError(null);
     setFailedAnswer(null);
+    setFailedSkip(false);
     voice.cancel();
     voice.stopSpeaking();
     setSubmitting(true);
     try {
       const token = await getAccessToken();
-      const result = await api.submitAnswer(sessionId, trimmed, token);
+      const result = await api.submitAnswer(sessionId, trimmed, token, skip);
       if (draftKey) {
         try {
           window.localStorage.removeItem(draftKey);
@@ -248,6 +273,7 @@ export default function InterviewPage() {
       if (result.completed && canManage) void loadReport(sessionId);
     } catch (err) {
       setFailedAnswer(trimmed);
+      setFailedSkip(skip);
       setAnswerError(
         friendlyMessage(
           err,
@@ -345,11 +371,23 @@ export default function InterviewPage() {
 
   const invited = session.session.status === "invited";
   const endedEarly = session.session.status === "ended_early";
+  const inviteExpiry = session.session.invite_expires_at ?? null;
+  const inviteExpiryTime = inviteExpiry
+    ? new Date(inviteExpiry).getTime()
+    : Number.NaN;
+  const inviteExpired =
+    invited &&
+    loadedAt !== null &&
+    Number.isFinite(inviteExpiryTime) &&
+    inviteExpiryTime <= loadedAt;
   const lastTurn =
     session.history.length > 0
       ? session.history[session.history.length - 1]
       : null;
-  const totalTurns = Math.max(10, 2 * session.session.competencies.length);
+  const totalTurns = Math.max(
+    maxTurnsRule,
+    2 * session.session.competencies.length,
+  );
   const turnNumber = session.history.length + 1;
   const progress = Math.min(
     100,
@@ -430,12 +468,16 @@ export default function InterviewPage() {
               ))}
             </ul>
           </section>
-          <PreInterviewForm
-            expiresAt={session.session.invite_expires_at ?? null}
-            starting={starting}
-            error={startError}
-            onSubmit={(profile) => void handleStart(profile)}
-          />
+          {inviteExpired ? (
+            <ExpiredInvitePanel expiresAt={inviteExpiry} />
+          ) : (
+            <PreInterviewForm
+              expiresAt={inviteExpiry}
+              starting={starting}
+              error={startError}
+              onSubmit={(profile) => void handleStart(profile)}
+            />
+          )}
         </div>
       ) : session.completed ? (
         canManage ? (
@@ -464,8 +506,17 @@ export default function InterviewPage() {
                   {session.history.length} answered
                 </span>
               </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+              <div
+                role="progressbar"
+                aria-label="Interview progress"
+                aria-valuemin={0}
+                aria-valuemax={totalTurns}
+                aria-valuenow={session.history.length}
+                aria-valuetext={`${session.history.length} of ${totalTurns} answers complete`}
+                className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800"
+              >
                 <div
+                  aria-hidden="true"
                   className="h-2 rounded-full bg-emerald-500 transition-all"
                   style={{ width: `${progress}%` }}
                 />
@@ -478,7 +529,7 @@ export default function InterviewPage() {
                 {failedAnswer && (
                   <button
                     type="button"
-                    onClick={() => void submitAnswer(failedAnswer)}
+                    onClick={() => void submitAnswer(failedAnswer, failedSkip)}
                     disabled={submitting}
                     className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:hover:bg-red-900"
                   >
@@ -550,7 +601,7 @@ export default function InterviewPage() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => void submitAnswer("I don't know")}
+                      onClick={() => void submitAnswer("I don't know", true)}
                       disabled={submitting}
                       className="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
                     >
@@ -663,6 +714,41 @@ function InterviewSidebar({
         </p>
       </section>
     </aside>
+  );
+}
+
+function ExpiredInvitePanel({ expiresAt }: { expiresAt: string | null }) {
+  const label = (() => {
+    if (!expiresAt) return null;
+    const date = new Date(expiresAt);
+    return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+  })();
+
+  return (
+    <section
+      role="alert"
+      className="mt-8 rounded-2xl border border-amber-300 bg-amber-50 p-6 dark:border-amber-900 dark:bg-amber-950/40"
+    >
+      <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+        Invitation expired
+      </p>
+      <h2 className="mt-2 text-xl font-semibold tracking-tight text-amber-950 dark:text-amber-100">
+        This invitation can no longer be started
+      </h2>
+      <p className="mt-2 text-sm leading-6 text-amber-900 dark:text-amber-200">
+        {label
+          ? `This invite expired on ${label}.`
+          : "This invite has expired."}{" "}
+        Ask the hiring manager to send a new invitation, or open your sessions
+        page if you already started.
+      </p>
+      <Link
+        href="/sessions"
+        className="mt-5 inline-block rounded-lg border border-amber-400 px-4 py-2 text-sm font-medium text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:text-amber-100 dark:hover:bg-amber-900/50"
+      >
+        Go to my sessions
+      </Link>
+    </section>
   );
 }
 
@@ -878,24 +964,28 @@ function TurnFeedback({
         {turn.why_note}
       </p>
 
-      <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-            Strengths
-          </h3>
-          <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-            {turn.strengths || "—"}
-          </p>
+      {/* Candidate view keeps only the neutral "why this follow-up" note.
+          Per-turn strengths/gaps are reviewer evidence. */}
+      {showScores && (
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+              Strengths
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+              {turn.strengths || "—"}
+            </p>
+          </div>
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+              Gaps
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+              {turn.gaps || "—"}
+            </p>
+          </div>
         </div>
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-            Gaps
-          </h3>
-          <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-            {turn.gaps || "—"}
-          </p>
-        </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -969,20 +1059,22 @@ function TurnHistory({
             {turn.answer}
           </p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <p className="text-zinc-600 dark:text-zinc-400">
-            <span className="font-medium text-emerald-700 dark:text-emerald-400">
-              Strengths:{" "}
-            </span>
-            {turn.strengths || "—"}
-          </p>
-          <p className="text-zinc-600 dark:text-zinc-400">
-            <span className="font-medium text-amber-700 dark:text-amber-400">
-              Gaps:{" "}
-            </span>
-            {turn.gaps || "—"}
-          </p>
-        </div>
+        {showScores && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <p className="text-zinc-600 dark:text-zinc-400">
+              <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                Strengths:{" "}
+              </span>
+              {turn.strengths || "—"}
+            </p>
+            <p className="text-zinc-600 dark:text-zinc-400">
+              <span className="font-medium text-amber-700 dark:text-amber-400">
+                Gaps:{" "}
+              </span>
+              {turn.gaps || "—"}
+            </p>
+          </div>
+        )}
       </div>
     </details>
   );

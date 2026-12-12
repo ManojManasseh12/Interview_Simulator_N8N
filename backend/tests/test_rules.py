@@ -61,10 +61,12 @@ def test_coverage_blocks_completion(state, settings):
     assert "uncovered" in " ".join(outcome.notes)
 
 
-def test_hard_maximum_forces_completion(state, settings):
+def test_hard_maximum_does_not_complete_with_untouched_competencies(state, settings):
     state.history = [make_entry(i, "API design", 3, "probe") for i in range(1, 10)]
     outcome = apply_rules(_turn(decision="probe", complete=False), state, settings)
-    assert outcome.result.interview_complete is True
+    assert outcome.result.interview_complete is False
+    assert outcome.result.decision == Decision.advance
+    assert outcome.next_competency in {"Databases", "Debugging", "Communication"}
 
 
 def test_advance_without_untouched_becomes_escalate(state, settings):

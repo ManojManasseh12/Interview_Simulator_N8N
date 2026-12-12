@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -76,7 +76,14 @@ class ProfileCreate(BaseModel):
 
 
 class AnswerCreate(BaseModel):
-    answer: str = Field(min_length=1, max_length=10_000)
+    answer: str = Field(default="", max_length=10_000)
+    skip: bool = False
+
+    @model_validator(mode="after")
+    def _require_answer_unless_skipping(self) -> "AnswerCreate":
+        if not self.skip and not self.answer:
+            raise ValueError("answer is required unless skip is true")
+        return self
 
 
 class TurnResponse(BaseModel):

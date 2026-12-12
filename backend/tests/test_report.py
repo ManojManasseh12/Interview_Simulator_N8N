@@ -67,7 +67,7 @@ def test_build_report_uses_claude_summary(state, settings):
     )
     report = build_report(state, client=fake, settings=settings)
     assert report.summary == "Solid engineer."
-    assert report.recommendation == "hire"
+    assert report.recommendation == "maybe"
     assert report.overall_score > 0
     assert report.strengths == ["API design (turn 1): clear reasoning"]
 
@@ -81,17 +81,19 @@ def test_build_report_falls_back_when_claude_fails(state, settings):
     assert report.gaps
 
 
-def test_thin_coverage_is_inconclusive_and_names_missing_competencies(state, settings):
-    # Two of four competencies is below the 60% coverage threshold.
+def test_thin_weighted_coverage_is_inconclusive_and_names_missing_competencies(
+    state, settings
+):
+    # Debugging and Communication together carry less than 60% of the total weight.
     state.history = [
-        make_entry(1, "API design", 2, "probe"),
-        make_entry(2, "Databases", 1, "advance"),
+        make_entry(1, "Debugging", 2, "probe"),
+        make_entry(2, "Communication", 1, "advance"),
     ]
     report = build_report(state, client=_FakeClient(error=RuntimeError("no llm")), settings=settings)
     assert report.recommendation == "inconclusive"
     assert report.assessed_count == 2
     assert report.competency_count == 4
-    assert set(report.not_assessed) == {"Debugging", "Communication"}
+    assert set(report.not_assessed) == {"API design", "Databases"}
     assert "2 of 4" in report.summary
 
 
@@ -107,7 +109,52 @@ def test_early_end_is_inconclusive_and_does_not_invent_strengths(state, settings
     report = build_report(state, client=_FakeClient(error=RuntimeError("no llm")), settings=settings)
     assert report.recommendation == "inconclusive"
     assert report.ended_early is True
-    assert report.strengths == ["None demonstrated — no answer scored above 2."]
+    assert report.strengths == ["None demonstrated"]
+
+
+def test_weighted_coverage_controls_inconclusive_recommendation(state, settings):
+    state.session.competencies[0].weight = 1
+    state.session.competencies[1].weight = 1
+    state.session.competencies[2].weight = 1
+    state.session.competencies[3].weight = 5
+    state.history = [
+        make_entry(1, "API design", 5, "advance"),
+        make_entry(2, "Databases", 5, "advance"),
+        make_entry(3, "Debugging", 5, "advance"),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert report.assessed_count == 3
+    assert report.competency_count == 4
+    assert report.recommendation == "inconclusive"
+    assert "Not assessed: Communication." in " ".join(report.gaps)
+
+
+def test_llm_recommendation_cannot_override_deterministic_hire(state, settings):
+    state.history = [
+        make_entry(1, "API design", 5, "advance"),
+        make_entry(2, "Databases", 5, "advance"),
+        make_entry(3, "Debugging", 5, "advance"),
+        make_entry(4, "Communication", 5, "advance"),
+    ]
+    fake = _FakeClient(
+        {
+            "summary": "Strong evidence.",
+            "recommendation": "not-a-recommendation",
+            "strengths": ["Strong evidence (turn 1): clear reasoning"],
+            "gaps": ["No gaps (turn 2)."],
+        }
+    )
+
+    report = build_report(state, client=fake, settings=settings)
+
+    assert report.recommendation == "hire"
+    assert "3 of 4" in " ".join(report.gaps) or report.assessed_count == 4
 
 
 def test_uncited_model_claims_are_replaced_with_cited_bullets(state, settings):

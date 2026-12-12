@@ -16,13 +16,15 @@ services:
   api:
     build: ./backend
     environment:
+      # Production mode fails closed if auth is disabled or JWT_SECRET is weak.
+      APP_ENV: production
       # Override DATABASE_URL to point the container at Supabase:
       #   DATABASE_URL='postgresql://postgres.<ref>:<pw>@...pooler.supabase.com:5432/postgres?sslmode=require' docker compose up
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://interview:interview@db:5432/interviews}
       LANGGRAPH_CHECKPOINT_BACKEND: ${LANGGRAPH_CHECKPOINT_BACKEND:-sqlite}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
-      LLM_PROVIDER_ORDER: ${LLM_PROVIDER_ORDER:-anthropic,groq,gemini,mistral,nvidia}
+      LLM_PROVIDER_ORDER: ${LLM_PROVIDER_ORDER:-anthropic,groq,gemini,mistral}
       AUTH_DISABLED: "false"
       JWT_SECRET: ${JWT_SECRET:?set a long random JWT_SECRET}
       # Optional Supabase Auth: set these to verify Supabase tokens instead.

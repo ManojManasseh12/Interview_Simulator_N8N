@@ -108,6 +108,8 @@ def is_no_answer(answer: str | None) -> bool:
     """
     if answer is None:
         return False
+    if _INJECTION_RE.search(answer):
+        return False
     text = re.sub(r"\s+", " ", answer.strip().lower())
     if not text:
         return True
@@ -144,6 +146,10 @@ def question_too_long(question: str) -> bool:
     return len(question.split()) > MAX_QUESTION_WORDS
 
 
+def question_has_multiple_questions(question: str) -> bool:
+    return question.count("?") > 1
+
+
 def truncate_question(question: str, limit: int = MAX_QUESTION_WORDS) -> str:
     words = question.split()
     if len(words) <= limit:
@@ -156,9 +162,26 @@ def fallback_question(
     state: InterviewState,
     competency: str,
     previous: list[str] | None = None,
+    *,
+    simpler: bool = False,
 ) -> str:
     """A safe question that has not already been asked."""
     previous = [text for text in (previous or []) if text]
+    if simpler:
+        simple_questions = (
+            f"What is one simple example of {competency.lower()} from your work?",
+            f"How have you used {competency.lower()} in one situation?",
+            f"What is one basic way you approach {competency.lower()}?",
+            f"What is one simple example of {competency.lower()} from a team project?",
+            f"Can you name one basic {competency.lower()} practice you have used?",
+            f"Describe one small task where you used {competency.lower()}.",
+            f"What is one straightforward {competency.lower()} task you have done?",
+            f"How did you use {competency.lower()} in a recent task?",
+        )
+        for candidate in simple_questions:
+            if not any(questions_similar(candidate, old) for old in previous):
+                return candidate
+
     for offset in range(len(_FALLBACK_QUESTIONS)):
         template = _FALLBACK_QUESTIONS[
             (state.turn_number + offset) % len(_FALLBACK_QUESTIONS)
@@ -167,8 +190,7 @@ def fallback_question(
         if not any(questions_similar(candidate, old) for old in previous):
             return candidate
     return (
-        f"Please give one concrete example from your own work that shows "
-        f"{competency.lower()}."
+        f"What is one different example of {competency.lower()} from your work?"
     )
 
 
@@ -186,11 +208,12 @@ def apply_rules(
     notes: list[str] = []
     valid = _valid_competencies(state)
     no_answer = is_no_answer(answer)
+    result.ended_early = False
 
     # 1. Non-answers outrank the model's own off-topic label. "d" is not a
     #    tangent; it is an absence of evidence.
+    result.no_answer = no_answer
     if no_answer:
-        result.no_answer = True
         if result.off_topic:
             notes.append("model called a non-answer off-topic; reclassified as no_answer")
         result.off_topic = False
@@ -261,20 +284,21 @@ def apply_rules(
     # 6. Coverage reservation: when only enough turns remain to touch each
     #    untouched competency once, advance now. This is what guarantees that
     #    five competencies are all asked within ten turns.
-    if (
-        result.interview_complete
-        and untouched_excl
-        and answered_after < effective_max
-    ):
-        result.interview_complete = False
-        result.decision = Decision.advance
-        notes.append(f"blocked completion; competencies still uncovered: {untouched_excl}")
-    elif untouched_excl and remaining_after <= len(untouched_excl) and not result.interview_complete:
-        if result.decision != Decision.advance:
+    no_answers_after = state.consecutive_no_answers + (1 if no_answer else 0)
+    early_end_due = no_answers_after >= settings.no_answer_limit
+    if untouched_excl and not early_end_due:
+        if result.interview_complete:
+            result.interview_complete = False
             result.decision = Decision.advance
             notes.append(
-                "coverage reservation: forced advance so every competency is asked"
+                f"blocked completion; competencies still uncovered: {untouched_excl}"
             )
+        if remaining_after <= len(untouched_excl):
+            if result.decision != Decision.advance:
+                result.decision = Decision.advance
+                notes.append(
+                    "coverage reservation: forced advance so every competency is asked"
+                )
 
     # 7. An "advance" with no untouched competency is really an escalation.
     if result.decision == Decision.advance and not untouched_excl and not result.interview_complete:
@@ -290,15 +314,18 @@ def apply_rules(
         )
 
     # 9. Hard maximum: always complete.
-    if answered_after >= effective_max:
+    if answered_after >= effective_max and not untouched_excl:
         if not result.interview_complete:
             notes.append(f"hard maximum of {effective_max} turns reached")
         result.interview_complete = True
+    elif answered_after >= effective_max and untouched_excl and not early_end_due:
+        result.interview_complete = False
+        result.decision = Decision.advance
+        notes.append("extended turn budget to cover remaining competencies")
 
     # 10. Early end: three non-answers in a row end the interview with an
     #     inconclusive report instead of asking ten times.
-    no_answers_after = state.consecutive_no_answers + (1 if no_answer else 0)
-    if no_answers_after >= settings.no_answer_limit:
+    if early_end_due:
         result.interview_complete = True
         result.ended_early = True
         result.next_question = ""
@@ -307,9 +334,9 @@ def apply_rules(
         )
 
     # 11. After two scores of 1, scaffold down with a simpler question.
-    recent = state.recent_scores(2)
+    recent = [*state.recent_scores(1), result.evaluation.score]
     simpler = False
-    if len(recent) == 2 and all(score <= 1 for score in recent) and not result.interview_complete:
+    if len(recent) == 2 and all(score == 1 for score in recent) and not result.interview_complete:
         simpler = True
         if result.decision == Decision.escalate:
             result.decision = Decision.probe
@@ -345,6 +372,9 @@ def apply_rules(
             notes.append(
                 f"question exceeded {MAX_QUESTION_WORDS} words; regenerating"
             )
+        if question and question_has_multiple_questions(question):
+            regenerate = True
+            notes.append("question contained multiple questions; regenerating")
         if question:
             previous = [state.current_question, *(e.question for e in state.history)]
             if any(questions_similar(question, old) for old in previous if old):
@@ -353,7 +383,10 @@ def apply_rules(
 
     # 14. A live turn must always carry a next question.
     if not result.interview_complete and not result.next_question.strip():
-        result.next_question = fallback_question(state, competency)
+        previous = [state.current_question, *(entry.question for entry in state.history)]
+        result.next_question = fallback_question(
+            state, competency, previous, simpler=simpler
+        )
         notes.append("missing next_question; inserted a safe fallback")
 
     return RuleOutcome(

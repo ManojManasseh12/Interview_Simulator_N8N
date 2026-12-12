@@ -45,6 +45,17 @@ the interviewer scores it 1 and **redirects gracefully**.
 
 ---
 
+## Demo
+
+![Live voice answer in the interview room](docs/assets/demo.gif)
+
+A short run of the real Next.js interview room: start a voice answer, watch the
+live transcript appear, then stop and review the editable text before submitting.
+Recorded with a synthetic microphone in headless Chromium; the walkthrough
+script is in [`docs/demo-script.md`](docs/demo-script.md).
+
+---
+
 ## Invitations (n8n → candidate → hiring manager)
 
 The frontend can also run as an **invite-driven** flow:
@@ -89,7 +100,7 @@ configuration.
 | Graceful **off-topic redirect** | `off_topic` flag → forced `redirect` + score 1 |
 | Final **scored report by competency** | `backend/app/ai/report.py` |
 | **Downloadable PDF** | `backend/app/services/pdf.py` (fpdf2) |
-| Stack: n8n · **Claude API** · Next.js · Supabase Postgres · Streamlit (legacy) · python-dotenv | `backend/requirements.txt`, `backend/.env.example`, `backend/app/core/config.py` |
+| Stack: n8n · **Claude API** · Next.js · Supabase Postgres · Streamlit (legacy) · python-dotenv | `backend/requirements.txt`, `backend/requirements-legacy.txt`, `backend/.env.example`, `backend/app/core/config.py` |
 
 ### Operational requirements (Phase 2)
 
@@ -162,7 +173,7 @@ cd Interview_Simulator_N8N
 # 1. Python backend
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r backend/requirements.txt
+pip install -r backend/requirements.txt -c backend/constraints.txt
 cp backend/.env.example backend/.env   # add ANTHROPIC_API_KEY
 
 # Optional: store sessions in Supabase Postgres instead of SQLite.
@@ -178,6 +189,8 @@ cd ..
 
 `ANTHROPIC_API_KEY` is the required key for Claude (the interview model). Fallback
 providers are optional; if you add them, Claude is still tried first.
+`backend/constraints.txt` pins the full Python dependency set; regenerate it
+after dependency changes so local, CI, and Docker installs stay identical.
 
 ### Run the API and frontend
 
@@ -222,6 +235,7 @@ cd backend
 Legacy Streamlit UI (from the repository root):
 
 ```bash
+pip install -r backend/requirements-legacy.txt -c backend/constraints.txt
 streamlit run legacy/streamlit/app.py
 ```
 
@@ -281,7 +295,8 @@ Example: JD = backend engineer.
 | Resume | CLI `--resume`, API `GET /api/sessions/{id}`, legacy `?session=` |
 | Tracing | Optional LangSmith spans with secret/PII redaction (`backend/app/observability/`) |
 | Behavioral evals | `backend/evals/run_evals.py` — strong, weak, off-topic and prompt-injection candidates |
-| CI | `.github/workflows/ci.yml` — backend ruff/pytest/evals + frontend lint/build |
+| CI | `.github/workflows/ci.yml` — backend ruff/pytest/evals + frontend lint/test/build |
+| Auth fail-safe | `APP_ENV=production` refuses to start with `AUTH_DISABLED=true`, the default `JWT_SECRET`, or a secret under 32 characters |
 | Service API | FastAPI + Supabase Auth / JWT roles + sliding-window rate limits + PDF download |
 | Deployment | `backend/Dockerfile` + `docker-compose.yml` (API + Postgres) |
 
@@ -322,7 +337,9 @@ Interview_Simulator/
 │   ├── tests/                     # pytest suite (no network needed)
 │   ├── Dockerfile                 # API image
 │   ├── .env.example
-│   └── requirements.txt
+│   ├── requirements.txt
+│   ├── requirements-legacy.txt    # legacy Streamlit UI only
+│   └── constraints.txt            # pinned Python dependency set
 ├── frontend/                      # Next.js App Router + TypeScript + Tailwind
 │   ├── src/app/                   # routes (overview, sessions)
 │   ├── src/components/            # shared UI
@@ -347,6 +364,7 @@ cd backend
 
 cd ../frontend
 npm run lint
+npm test
 npm run build
 ```
 
@@ -381,7 +399,9 @@ required; the same checks run in GitHub Actions.
 - The report is **decision support**, not an automated hiring decision. Use a
   human interviewer before any real hiring choice.
 - Avoid logging full CVs or unnecessary personal data. `AUTH_DISABLED=true` is a
-  local/demo default only.
+  local/demo default only. Set `APP_ENV=production` in any real deployment;
+  startup then fails closed unless `AUTH_DISABLED=false` and a random
+  `JWT_SECRET` of at least 32 characters is provided.
 
 ---
 
@@ -391,22 +411,35 @@ The brief-compliant core is tagged `v1.0.0-core`. Phase 2 added the LangGraph
 engine, durable persistence, tracing, evals, CI, and the FastAPI/Postgres
 service. Phase 3 is the Next.js frontend migration. Still ahead:
 
-1. Full Next.js interview flow (create → answer → report → PDF).
+1. **Résumé upload and parsing** alongside the profile form.
 2. **Structured outputs** via tool use instead of “return JSON”.
 3. **RAG question banks** per role/seniority.
 4. **Human-in-the-loop** review and candidate comparison.
 5. **Retention policy** tooling (scheduled deletion, audit export).
-6. **Voice answers** and résumé upload.
+6. **Distributed state**: Redis-backed limits, voice tickets and socket guards.
 
 Known limitations:
 
-- The rate limiter is per process; multi-worker deployments should also limit at
-  the edge.
+- The rate limiter, voice ticket store and per-session socket guard are per
+  process. Multi-worker deployments should use Redis or another shared store,
+  and limit at the edge as well.
+- The schema is created with SQLAlchemy `create_all`; there are no Alembic
+  migrations yet, so schema changes need a reviewed migration before a live
+  database is upgraded.
+- `candidate_email` is not indexed, session lists are unpaginated, and there is
+  no search or admin delete UI yet.
+- There is no frontend Dockerfile and no Playwright E2E suite; browser voice
+  checks are manual, and the automated Chromium run uses a synthetic mic.
+- Concurrent submissions on one session rely on last-write-wins; optimistic
+  locking is not implemented.
+- Supabase **Confirm email** must stay enabled in production. Disabling it lets
+  someone sign up with an invited address and reach that candidate's interview.
 - n8n persistence still uses Google Sheets; the API/local paths use SQLite or
   Supabase Postgres.
 - Report prose is generated client-side; only turn orchestration runs in n8n.
-- The legacy Streamlit UI shares `backend/app/ui/` and will be removed once the
-  Next.js flow reaches feature parity.
+- The legacy Streamlit UI shares `backend/app/ui/`, needs
+  `requirements-legacy.txt`, and will be removed once the Next.js flow reaches
+  feature parity.
 
 See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/design-decisions.md`](docs/design-decisions.md).
 

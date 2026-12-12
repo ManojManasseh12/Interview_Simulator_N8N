@@ -68,6 +68,8 @@ def recommendation_from_score(
     *,
     assessed_count: int = 0,
     competency_count: int = 0,
+    assessed_weight: float | None = None,
+    total_weight: float | None = None,
     ended_early: bool = False,
 ) -> str:
     """Map a score to a recommendation, downgrading when evidence is thin.
@@ -77,7 +79,13 @@ def recommendation_from_score(
     """
     if ended_early:
         return "inconclusive"
-    if competency_count and assessed_count / competency_count < COVERAGE_THRESHOLD:
+    if assessed_weight is not None and total_weight is not None and total_weight > 0:
+        coverage = assessed_weight / total_weight
+    elif competency_count:
+        coverage = assessed_count / competency_count
+    else:
+        coverage = 1.0
+    if coverage < COVERAGE_THRESHOLD:
         return "inconclusive"
     if score >= 4.0:
         return "hire"
@@ -129,12 +137,17 @@ def _evidence(state: InterviewState) -> list[CompetencyEvidence]:
     ]
 
 
-_CITATION_RE = re.compile(r"\bturns?\s*\d", re.IGNORECASE)
+_CITATION_RE = re.compile(r"\bturns?\s+(\d+(?:\s*,\s*\d+)*)", re.IGNORECASE)
 
 
-def _cites_turn(text: str) -> bool:
-    """True when a strength or gap points at the transcript it came from."""
-    return bool(_CITATION_RE.search(text))
+def _cites_turn(text: str, valid_turns: set[int]) -> bool:
+    """True when a strength or gap cites an actual transcript turn."""
+    citations = [
+        int(number)
+        for match in _CITATION_RE.finditer(text)
+        for number in re.findall(r"\d+", match.group(1))
+    ]
+    return bool(citations) and all(number in valid_turns for number in citations)
 
 
 def _model_name(settings: Settings) -> str:
@@ -174,10 +187,20 @@ def _heuristic_summary(
         for s in reversed(ranked[-3:])
         if s.average < 3.0
     ]
-    if not strengths:
-        strengths = ["None demonstrated — no answer scored above 2."]
+    if scores and all(score.average <= 2 for score in scores):
+        strengths = ["None demonstrated"]
+    elif not strengths:
+        strengths = ["None demonstrated"]
     if not gaps:
-        gaps = ["No major gaps observed among the assessed competencies."]
+        cited_turns = sorted(
+            turn for values in turn_numbers.values() for turn in values
+        )
+        turn_citation = ", ".join(str(turn) for turn in cited_turns)
+        gaps = (
+            [f"No material gaps identified (turns {turn_citation})."]
+            if turn_citation
+            else []
+        )
     if not_assessed:
         gaps.append(f"Not assessed: {', '.join(not_assessed)}.")
 
@@ -231,14 +254,18 @@ def build_report(
         c.name for c in state.session.competencies if c.name not in assessed_names
     ]
     ended_early = state.session.status == "ended_early"
+    assessed_weight = sum(score.weight for score in scores)
+    total_weight = sum(competency.weight for competency in state.session.competencies)
     low_coverage = (
-        total_competencies > 0
-        and len(scores) / total_competencies < COVERAGE_THRESHOLD
+        total_weight > 0
+        and assessed_weight / total_weight < COVERAGE_THRESHOLD
     )
     recommendation = recommendation_from_score(
         overall,
         assessed_count=len(scores),
         competency_count=total_competencies,
+        assessed_weight=assessed_weight,
+        total_weight=total_weight,
         ended_early=ended_early,
     )
 
@@ -271,25 +298,12 @@ def build_report(
                 temperature=0.3,
             )
             summary = str(data.get("summary", "")).strip()
-            model_recommendation = str(
-                data.get("recommendation", recommendation)
-            ).strip()
             strengths = [
                 str(x).strip() for x in data.get("strengths", []) if str(x).strip()
             ][:5]
             gaps = [
                 str(x).strip() for x in data.get("gaps", []) if str(x).strip()
             ][:5]
-            # Coverage is a code decision. The model may choose the label only
-            # when the evidence is complete enough to support it.
-            if (
-                model_recommendation
-                and not ended_early
-                and not low_coverage
-                and model_recommendation
-                in {"strong-hire", "hire", "maybe", "no-hire", "inconclusive"}
-            ):
-                recommendation = model_recommendation
         except (LLMError, Exception) as exc:  # noqa: BLE001 - never fail the report
             logger.warning("Report summary generation failed, using heuristic: %s", exc)
 
@@ -306,9 +320,15 @@ def build_report(
     # Every strength and gap must cite the turns that support it. If the model
     # ignored that rule, fall back to the cited heuristic bullets rather than
     # printing unsupported claims.
-    cited_strengths = [item for item in strengths if _cites_turn(item)]
-    strengths = cited_strengths or heuristic_strengths
-    cited_gaps = [item for item in gaps if _cites_turn(item)]
+    valid_turns = {entry.turn_number for entry in state.history}
+    if scores and all(score.average <= 2 for score in scores):
+        strengths = ["None demonstrated"]
+    else:
+        cited_strengths = [
+            item for item in strengths if _cites_turn(item, valid_turns)
+        ]
+        strengths = cited_strengths or heuristic_strengths
+    cited_gaps = [item for item in gaps if _cites_turn(item, valid_turns)]
     gaps = cited_gaps or heuristic_gaps
 
     return InterviewReport(
@@ -344,11 +364,13 @@ def render_report_markdown(report: InterviewReport) -> str:
     lines.append("")
     lines.append(f"**Overall score:** {report.overall_score:.2f}/5 — "
                  f"**Recommendation:** {report.recommendation}")
+    coverage_line = (
+        f"**Coverage:** {report.assessed_count} of {report.competency_count} "
+        "competencies assessed"
+    )
     if report.not_assessed:
-        lines.append(
-            f"**Coverage:** {report.assessed_count} of {report.competency_count} "
-            f"competencies assessed — not assessed: {', '.join(report.not_assessed)}"
-        )
+        coverage_line += f" — not assessed: {', '.join(report.not_assessed)}"
+    lines.append(coverage_line)
     lines.append("")
     lines.append("| Competency | Average | Weight | Turns |")
     lines.append("|---|---|---|---|")

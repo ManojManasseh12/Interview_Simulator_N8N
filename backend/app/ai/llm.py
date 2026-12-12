@@ -42,6 +42,15 @@ class LLMError(RuntimeError):
     """Raised when providers cannot be reached or return unusable output."""
 
 
+class LLMProviderPermanentError(LLMError):
+    """A provider error that should disable that provider for this worker."""
+
+    def __init__(self, provider: str, status_code: int) -> None:
+        super().__init__(f"permanent HTTP {status_code}")
+        self.provider = provider
+        self.status_code = status_code
+
+
 def extract_json(raw: str) -> dict[str, Any]:
     """Best-effort extraction of a single JSON object from model output.
 
@@ -120,6 +129,7 @@ class LLMClient:
         self.max_attempts = max_attempts
         self.backoff_seconds = backoff_seconds
         self._client = client
+        self._disabled_providers: set[str] = set()
         if "anthropic" in self.providers and self._client is None:
             self._client = anthropic.Anthropic(
                 api_key=self.settings.anthropic_api_key_effective,
@@ -140,6 +150,8 @@ class LLMClient:
     ) -> str:
         failures: list[str] = []
         for provider in self.providers:
+            if provider in self._disabled_providers:
+                continue
             try:
                 if provider == "anthropic":
                     return self._create_anthropic(
@@ -156,12 +168,22 @@ class LLMClient:
                     max_tokens=max_tokens,
                     temperature=temperature,
                 )
+            except LLMProviderPermanentError as exc:
+                self._disabled_providers.add(provider)
+                failures.append(f"{provider}: {exc}")
+                logger.error(
+                    "Disabling LLM provider %s after permanent HTTP %d",
+                    provider,
+                    exc.status_code,
+                )
             except LLMError as exc:
                 failures.append(f"{provider}: {exc}")
                 logger.warning(
                     "LLM provider %s failed; trying the next configured provider",
                     provider,
                 )
+        if not failures:
+            raise LLMError("No configured LLM providers remain available")
         raise LLMError("All configured LLM providers failed (" + "; ".join(failures) + ")")
 
     def _create_anthropic(
@@ -199,6 +221,8 @@ class LLMClient:
                 return "".join(
                     block.text for block in response.content if getattr(block, "type", "") == "text"
                 ).strip()
+            except anthropic.RateLimitError as exc:
+                raise LLMError("provider rate limited the request") from exc
             except _RETRYABLE as exc:  # transient — back off and retry
                 last_error = exc
                 if attempt == self.max_attempts:
@@ -212,6 +236,8 @@ class LLMClient:
                 )
                 time.sleep(delay)
             except anthropic.APIStatusError as exc:
+                if exc.status_code == 410:
+                    raise LLMProviderPermanentError("anthropic", 410) from exc
                 detail = getattr(exc, "message", None) or str(exc)
                 raise LLMError(f"API returned HTTP {exc.status_code}: {detail}") from exc
         error_type = type(last_error).__name__ if last_error else "unknown error"
@@ -270,6 +296,8 @@ class LLMClient:
         except requests.RequestException as exc:
             raise LLMError(f"request failed ({type(exc).__name__})") from exc
         if not response.ok:
+            if response.status_code == 410:
+                raise LLMProviderPermanentError(provider, 410)
             raise LLMError(f"API returned HTTP {response.status_code}")
         try:
             data = response.json()

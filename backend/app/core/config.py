@@ -13,6 +13,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_JWT_SECRET = "dev-only-change-me-not-for-production"
 
 
 def normalize_database_url(url: str) -> str:
@@ -44,6 +45,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+    )
+
+    # ── Runtime environment ──────────────────────────────────
+    # ``development`` keeps the local demo defaults. ``production`` enables
+    # fail-closed checks for authentication and signing secrets.
+    app_env: str = Field(
+        default="development",
+        description="Runtime environment: development, test, or production.",
     )
 
     # ── LLM providers ─────────────────────────────────────────
@@ -156,7 +165,7 @@ class Settings(BaseSettings):
         default="", description="Optional bearer token for the FastAPI backend"
     )
     api_timeout_seconds: float = Field(default=60.0, gt=0)
-    jwt_secret: str = "dev-only-change-me-not-for-production"
+    jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=720, ge=1)
     auth_disabled: bool = Field(
@@ -194,17 +203,39 @@ class Settings(BaseSettings):
             raise ValueError("MIN_TURNS cannot be greater than MAX_TURNS")
         return self
 
+    @model_validator(mode="after")
+    def _enforce_production_auth(self) -> "Settings":
+        """Refuse to start with development auth defaults in production."""
+        if not self.is_production:
+            return self
+        if self.auth_disabled:
+            raise ValueError(
+                "AUTH_DISABLED=true is not allowed when APP_ENV=production"
+            )
+        if (
+            self.jwt_secret == DEFAULT_JWT_SECRET
+            or len(self.jwt_secret.strip()) < 32
+        ):
+            raise ValueError(
+                "JWT_SECRET must be set to a random value of at least 32 "
+                "characters when APP_ENV=production"
+            )
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() in {"production", "prod"}
+
     @property
     def anthropic_api_key_effective(self) -> str:
         """Anthropic key, accepting the legacy ``CLAUDE_API_KEY`` alias."""
         return (self.anthropic_api_key or self.claude_api_key).strip()
 
     def max_turns_for(self, competency_count: int) -> int:
-        """Turn budget: at least two slots per competency.
+        """Turn budget: the configured maximum, with room for every competency.
 
-        With five competencies the old fixed cap of ten forced some to be
-        skipped; ``max(10, 2 * n)`` guarantees room for every competency plus
-        at least one follow-up.
+        ``MAX_TURNS`` is the requested budget; two slots per competency is the
+        floor so a role with many competencies is not cut off half-assessed.
         """
         return max(self.max_turns, 2 * max(1, competency_count))
 

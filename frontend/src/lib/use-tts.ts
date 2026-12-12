@@ -42,6 +42,7 @@ export function useTts() {
   const [speaking, setSpeaking] = useState(false);
   const [rate, setRate] = useState(1);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voicesReady, setVoicesReady] = useState(false);
   const [selectedVoiceURI, setSelectedVoiceURI] = useState("");
   const ttsSupported = useSyncExternalStore(
     subscribeToBrowserCapabilities,
@@ -97,6 +98,7 @@ export function useTts() {
       const available = prepareVoices(synth.getVoices());
       voicesRef.current = available.voices;
       setVoices(available.voices);
+      setVoicesReady(true);
     };
     // Some browsers populate voices asynchronously and fire voiceschanged.
     load();
@@ -232,6 +234,7 @@ export function useTts() {
     rate,
     setReadingRate,
     voices,
+    voicesReady,
     selectedVoiceURI,
     setSelectedVoice,
     previewVoice,

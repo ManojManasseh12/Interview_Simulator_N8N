@@ -86,7 +86,9 @@ export function QuestionToolbar({
       <span className="text-zinc-500 dark:text-zinc-500">
         {voice.voices.length > 0
           ? `${voice.voices.length} voices`
-          : "Loading voices…"}
+          : voice.voicesReady
+            ? "No system voices"
+            : "Loading voices…"}
       </span>
       <label className="flex cursor-pointer items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
         <input

@@ -17,6 +17,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Response,
     UploadFile,
 )
@@ -48,7 +49,8 @@ logger = logging.getLogger(__name__)
 
 def _llm_failure(
     exc: InterviewError,
-    message: str = "We couldn't evaluate your answer. Please retry in a moment.",
+    message: str = "We couldn't evaluate your answer. Please retry.",
+    code: str = "evaluation_failed",
 ) -> HTTPException:
     """Log provider details server-side and return a safe message to clients.
 
@@ -56,7 +58,10 @@ def _llm_failure(
     state. That is useful in the logs, not in the candidate's browser.
     """
     logger.exception("Interview engine call failed: %s", exc)
-    return HTTPException(status_code=502, detail=message)
+    return HTTPException(
+        status_code=502,
+        detail={"message": message, "code": code},
+    )
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -117,7 +122,11 @@ def create_session(
             seniority=body.seniority,
         )
     except InterviewError as exc:
-        raise _llm_failure(exc, "We couldn't prepare the interview. Please retry in a moment.") from exc
+        raise _llm_failure(
+            exc,
+            "We couldn't prepare the interview. Please retry.",
+            code="setup_failed",
+        ) from exc
     repository.save_state(state)
     return state.model_dump(mode="json")
 
@@ -126,8 +135,14 @@ def create_session(
 def list_sessions(
     repository: InterviewRepository = Depends(get_repository),
     _: dict = Depends(require_admin),
+    q: str | None = Query(default=None, max_length=120),
+    status: str | None = Query(default=None, max_length=32),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
 ) -> list[dict]:
-    return repository.list_sessions()
+    return repository.list_sessions(
+        limit=limit, offset=offset, q=q, status=status
+    )
 
 
 @router.get("/{session_id}")
@@ -170,7 +185,11 @@ def start_session(
     try:
         state = engine.start_session(state, profile)
     except InterviewError as exc:
-        raise _llm_failure(exc, "We couldn't start the interview. Please retry in a moment.") from exc
+        raise _llm_failure(
+            exc,
+            "We couldn't start the interview. Please retry.",
+            code="setup_failed",
+        ) from exc
 
     repository.save_state(state)
     return state.model_dump(mode="json")
@@ -196,7 +215,7 @@ def submit_answer(
             detail="Interview has not started. Submit the pre-interview form first.",
         )
     try:
-        state = engine.submit_answer(state, body.answer)
+        state = engine.submit_answer(state, body.answer, skip=body.skip)
     except InterviewError as exc:
         raise _llm_failure(exc) from exc
     repository.save_state(state)
@@ -238,7 +257,12 @@ async def transcribe_answer(
             detail="Server transcription is turned off. You can type your answer.",
         )
 
-    payload = await audio.read()
+    payload = await audio.read(settings.voice_max_bytes + 1)
+    if len(payload) > settings.voice_max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail="That recording is too large. Keep it under a couple of minutes.",
+        )
     content_type = audio.content_type or ""
 
     try:

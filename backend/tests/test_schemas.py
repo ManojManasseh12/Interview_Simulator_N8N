@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.ai.schemas import Decision, InterviewReport, TurnResult
+from app.ai.schemas import Competency, Decision, InterviewReport, SessionSetup, TurnResult
 from tests.conftest import make_entry
 
 
@@ -41,6 +41,24 @@ def test_string_booleans_are_coerced():
 def test_unknown_fields_are_ignored():
     result = _result(extra_field="ignored")
     assert not hasattr(result, "extra_field")
+
+
+def test_session_setup_deduplicates_competency_names_case_insensitively(session):
+    setup = SessionSetup.model_validate(
+        {
+            **session.model_dump(),
+            "competencies": [
+                Competency(name="API design", weight=3),
+                Competency(name="api DESIGN", weight=1),
+                Competency(name="Databases", weight=2),
+            ],
+        }
+    )
+
+    assert [competency.name for competency in setup.competencies] == [
+        "API design",
+        "Databases",
+    ]
 
 
 def test_state_scores_and_coverage(state):
