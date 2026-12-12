@@ -90,8 +90,10 @@ fails, typing still works.
 - Real Deepgram live streaming was exercised end-to-end through `WS /ws/voice`:
   `ready` → partials → cumulative finals → `done`, with no errors and a
   ~500 ms final flush after stop.
-- Real Firefox/Chrome microphone flows (permission allow/deny, AudioWorklet,
-  headphones/speakers, upload fallback) are still pending and are tracked in
-  `docs/voice-plan.md`.
-- The feature should not be described as finished until those browser checks
-  are recorded.
+- The Chromium microphone path was exercised with a synthetic device: consent
+  gate, live socket frames, transcript insertion, and the streaming edit lock
+  all passed with no console or page errors.
+- Real Firefox/Chrome devices, permission denial, and headphones/speakers are
+  still pending and are tracked in `docs/voice-plan.md`.
+- The feature should not be described as finished until those device checks are
+  recorded.

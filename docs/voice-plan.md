@@ -3,11 +3,11 @@
 Status: Stage 1 streaming voice is implemented behind
 `VOICE_STREAM_ENABLED=false`. Backend transcription, configured-provider
 fallback, the browser voice hook, question text-to-speech, microphone controls,
-consent, and editable transcript review are implemented. Real Groq batch and
-Deepgram live streaming have been exercised (results below). The real
-Firefox/Chrome microphone flows still need manual QA before the feature is
-called done. The interview engine, scoring, scheduling, report, and PDF remain
-unchanged.
+consent, and editable transcript review are implemented. Real Groq batch, real
+Deepgram live streaming, and the Chromium microphone path have been exercised
+(results below). Real Firefox/Chrome devices, permission denial, and audio
+routing still need manual QA before the feature is called done. The interview
+engine, scoring, scheduling, report, and PDF remain unchanged.
 
 The checklist below records the original plan; inspect the current sources
 before treating an item as outstanding. Provider keys are optional and the
@@ -141,7 +141,8 @@ test calls a live provider.
 |---|---|---|---|
 | 2026-12-12 | Batch STT (Groq) | 10.5 s Piper WAV, `whisper-large-v3-turbo`, real `GROQ_API_KEY` | 520 ms; transcript correct except technical terms spoken oddly ("idempotent" → "eyed potent", "Redis" → "Reedy's"). Confirms provider, timeout, and normalization work against the live API. |
 | 2026-12-12 | Live streaming (Deepgram) | 10.5 s PCM16 16 kHz clip, `nova-3`, real `DEEPGRAM_API_KEY` | Adapter: 891 ms connect, 8 partials, 3 cumulative finals, final flush ~500 ms after `Finalize`. Full `WS /ws/voice`: `ready` → 8 partials → finals → `done` in 12.8 s, no error. Same technical-term substitutions as batch. |
-| pending | Browser mic | Firefox + Chrome, allow/deny, headphones/speakers, AudioWorklet | Not run: needs manual interaction. |
+| 2026-12-12 | Chromium browser (automated) | Headless Chromium, synthetic mic playing the speech WAV, consent allowed | Consent gate shown; live socket frames `ready` 1, partials 9, finals 3, errors 0, `done` 1; transcript matched the clip; textarea read-only while streaming and editable after stop; no console or page errors. |
+| pending | Firefox + real devices | Real microphone, allow/deny, headphones/speakers, Firefox upload fallback | Needs manual interaction with real hardware. |
 
 ### Known limits / manual QA still required
 
@@ -149,8 +150,9 @@ test calls a live provider.
   still use fake providers. Re-run the live check after provider configuration
   changes.
 - Browser permission behaviour and AudioWorklet availability differ by browser
-  and OS. Manually check Chrome and Firefox, allowing and denying the mic, with
-  headphones and speakers, plus the Firefox server-upload fallback.
+  and OS. The Chromium allow path is automated; still manually check Firefox and
+  Chrome with a real microphone, deny the permission, and try headphones and
+  speakers, plus the Firefox server-upload fallback.
 - Read-aloud uses whatever voices the operating system exposes to the browser;
   the list and quality vary by machine, and the app does not ship a voice.
 - Tickets and both socket guards are in-process. A multi-worker deployment
