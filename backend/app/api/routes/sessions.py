@@ -73,6 +73,49 @@ def _load_or_404(repository: InterviewRepository, session_id: str) -> InterviewS
     return state
 
 
+def _is_admin(user: dict) -> bool:
+    return user.get("role") == "admin"
+
+
+#: Fields a candidate may see on each turn. Scores, decisions, off-topic
+#: flags, strengths, gaps and why-notes are reviewer evidence and never leave
+#: the server for a candidate (the UI hiding them is not an access control).
+_CANDIDATE_TURN_FIELDS = (
+    "turn_number",
+    "competency",
+    "question",
+    "answer",
+    "no_answer",
+    "skipped",
+)
+
+
+def _viewer_state(state: InterviewState, user: dict) -> dict:
+    """Serialize a session for the caller's role."""
+    payload = state.model_dump(mode="json")
+    if _is_admin(user):
+        return payload
+    payload["history"] = [
+        {field: entry[field] for field in _CANDIDATE_TURN_FIELDS if field in entry}
+        for entry in payload.get("history", [])
+    ]
+    return payload
+
+
+def _viewer_turn(entry: dict, user: dict) -> dict:
+    if _is_admin(user):
+        return entry
+    return {field: entry[field] for field in _CANDIDATE_TURN_FIELDS if field in entry}
+
+
+def _require_report_access(user: dict) -> None:
+    if not _is_admin(user):
+        raise HTTPException(
+            status_code=403,
+            detail="Scored reports are only available to the hiring team",
+        )
+
+
 def _expiry(state: InterviewState) -> datetime | None:
     expires = state.session.invite_expires_at
     if expires is not None and expires.tzinfo is None:
@@ -149,9 +192,9 @@ def list_sessions(
 def get_session(
     session_id: str,
     repository: InterviewRepository = Depends(get_repository),
-    _: dict = Depends(require_session_access),
+    user: dict = Depends(require_session_access),
 ) -> dict:
-    return _load_or_404(repository, session_id).model_dump(mode="json")
+    return _viewer_state(_load_or_404(repository, session_id), user)
 
 
 @router.post("/{session_id}/start")
@@ -160,7 +203,7 @@ def start_session(
     body: ProfileCreate,
     engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
-    _: dict = Depends(require_session_access),
+    user: dict = Depends(require_session_access),
 ) -> dict:
     """Start an invited interview after the candidate submits their profile."""
     state = _load_or_404(repository, session_id)
@@ -192,7 +235,7 @@ def start_session(
         ) from exc
 
     repository.save_state(state)
-    return state.model_dump(mode="json")
+    return _viewer_state(state, user)
 
 
 @router.post("/{session_id}/answers", response_model=TurnResponse)
@@ -203,7 +246,7 @@ def submit_answer(
     engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
     settings: Settings = Depends(get_app_settings),
-    _: dict = Depends(require_session_access),
+    user: dict = Depends(require_session_access),
 ) -> TurnResponse:
     state = _load_or_404(repository, session_id)
     if state.completed:
@@ -224,9 +267,9 @@ def submit_answer(
         # Never block the candidate's response on email delivery.
         background.add_task(_notify_hiring_manager, settings, state)
 
-    turn = state.history[-1].model_dump(mode="json")
+    turn = _viewer_turn(state.history[-1].model_dump(mode="json"), user)
     return TurnResponse(
-        state=state.model_dump(mode="json"),
+        state=_viewer_state(state, user),
         turn=turn,
         completed=state.completed,
         next_question=state.current_question,
@@ -336,8 +379,9 @@ def get_report(
     session_id: str,
     engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
-    _: dict = Depends(require_session_access),
+    user: dict = Depends(require_session_access),
 ) -> dict:
+    _require_report_access(user)
     state = _load_or_404(repository, session_id)
     return _get_report(state, engine, repository).model_dump(mode="json")
 
@@ -347,8 +391,9 @@ def get_report_pdf(
     session_id: str,
     engine: InterviewEngine = Depends(get_engine),
     repository: InterviewRepository = Depends(get_repository),
-    _: dict = Depends(require_session_access),
+    user: dict = Depends(require_session_access),
 ) -> Response:
+    _require_report_access(user)
     state = _load_or_404(repository, session_id)
     report = _get_report(state, engine, repository)
     payload = render_report_pdf(report, state.history)

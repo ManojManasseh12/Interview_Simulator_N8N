@@ -166,8 +166,9 @@ Add these nodes to a new workflow:
    - Response: `session_id`, `status`, `candidate_email`, `invite_url`,
      `expires_at`.
 3. **Gmail** (or Send Email) — to the candidate:
-   - Subject: `Your interview for {{ $json.job_title }}`
-   - Body: include `{{ $json.invite_url }}` and the expiry date.
+   - Subject: `Cuewise: your interview for {{ $json.job_title }}`
+   - Body: a short note branded **Cuewise — Interviews that listen**, including
+     `{{ $json.invite_url }}` and the expiry date.
 4. **Respond to Webhook / Form ending** — show the hiring manager the
    `session_id` and invite URL.
 
@@ -211,9 +212,10 @@ Payload:
 ```
 
 Configure the workflow with a **Webhook** trigger and a **Gmail** node to the
-hiring manager. The payload deliberately excludes scores and answers; the
-manager opens the authenticated report instead. If n8n is unreachable the
-failure is logged and the candidate's answer still succeeds.
+hiring manager. Send it from Cuewise with a subject like
+`Cuewise report ready: {{ $json.job_title }}`. The payload deliberately excludes
+scores and answers; the manager opens the authenticated report instead. If n8n
+is unreachable the failure is logged and the candidate's answer still succeeds.
 
 > Set `N8N_BASE_URL` and `N8N_NOTIFY_WEBHOOK_PATH` in `backend/.env` to enable
 > the completion call. With `N8N_BASE_URL` empty, it is a no-op.

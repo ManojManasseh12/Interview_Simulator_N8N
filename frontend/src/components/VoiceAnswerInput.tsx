@@ -24,8 +24,15 @@ export function VoiceAnswerInput({ voice, submitting }: VoiceAnswerInputProps) {
             }
             disabled={submitting || voice.busy}
             aria-pressed={voice.recording}
-            className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              voice.recording
+                ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/50"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            }`}
           >
+            {voice.recording && (
+              <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
+            )}
             {voice.recording
               ? voice.streaming
                 ? "Stop and use transcript"
@@ -41,7 +48,7 @@ export function VoiceAnswerInput({ voice, submitting }: VoiceAnswerInputProps) {
               type="button"
               onClick={voice.cancel}
               disabled={submitting}
-              className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Cancel recording
             </button>
@@ -50,7 +57,7 @@ export function VoiceAnswerInput({ voice, submitting }: VoiceAnswerInputProps) {
       )}
       <span
         aria-live="polite"
-        className="text-xs text-zinc-500 dark:text-zinc-400"
+        className="text-xs text-slate-500 dark:text-slate-400"
       >
         {voice.status === "listening" &&
           (voice.streaming
@@ -67,31 +74,31 @@ export function VoiceAnswerInput({ voice, submitting }: VoiceAnswerInputProps) {
           "Transcript added below. Review or edit it before submitting."}
       </span>
       {voice.consentRequired && (
-        <div className="w-full rounded-lg border border-zinc-300 bg-zinc-50 p-3 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-          <p className="font-medium text-zinc-900 dark:text-zinc-100">
+        <div className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+          <p className="font-semibold text-slate-900 dark:text-slate-100">
             Before using the microphone
           </p>
           <p className="mt-1 leading-5">
             Your speech is sent to{" "}
-            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+            <span className="font-semibold text-slate-900 dark:text-slate-100">
               {voice.audioDestination ?? "a transcription provider"}
             </span>{" "}
             for transcription, so you can review and edit the text. This app
             doesn&apos;t store the audio, but the provider&apos;s own retention
             policy applies. Nothing is submitted until you press Submit answer.
           </p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => void voice.grantConsentAndStart()}
-              className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white transition-colors hover:bg-emerald-500"
+              className="rounded-lg bg-slate-900 px-3.5 py-2 font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
             >
               Allow microphone
             </button>
             <button
               type="button"
               onClick={voice.dismissConsent}
-              className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Not now
             </button>
@@ -99,7 +106,7 @@ export function VoiceAnswerInput({ voice, submitting }: VoiceAnswerInputProps) {
         </div>
       )}
       {voice.liveTranscript && !voice.streaming && (
-        <p className="w-full text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="w-full text-sm text-slate-600 dark:text-slate-400">
           {voice.liveTranscript}
         </p>
       )}

@@ -242,16 +242,34 @@ class InterviewRepository:
             rows = connection.execute(query).fetchall()
 
         needle = (q or "").strip().lower()
+        report_map: dict[str, dict[str, Any]] = {}
+        session_ids = [row.session_id for row in rows]
+        if session_ids:
+            with self._engine.connect() as connection:
+                report_rows = connection.execute(
+                    select(reports.c.session_id, reports.c.report).where(
+                        reports.c.session_id.in_(session_ids)
+                    )
+                ).fetchall()
+            for report_row in report_rows:
+                report_map[report_row.session_id] = report_row.report or {}
+
         summaries: list[dict[str, Any]] = []
         for row in rows:
             state = row.state or {}
             session = state.get("session", {}) if isinstance(state, dict) else {}
+            report = report_map.get(row.session_id, {})
             summary = {
                 "session_id": row.session_id,
                 "job_title": row.job_title,
                 "seniority": row.seniority,
                 "status": row.status,
                 "turns": len(state.get("history", [])),
+                "max_turns": self.settings.max_turns_for(
+                    len(session.get("competencies") or [])
+                ),
+                "score": report.get("overall_score"),
+                "recommendation": report.get("recommendation"),
                 "candidate_name": session.get("candidate_name", ""),
                 "candidate_email": session.get("candidate_email", ""),
                 "updated_at": row.updated_at.isoformat()

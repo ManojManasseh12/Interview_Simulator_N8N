@@ -130,6 +130,8 @@ class LLMClient:
         self.backoff_seconds = backoff_seconds
         self._client = client
         self._disabled_providers: set[str] = set()
+        # The model that served the most recent call (provenance, not config).
+        self.last_model = ""
         if "anthropic" in self.providers and self._client is None:
             self._client = anthropic.Anthropic(
                 api_key=self.settings.anthropic_api_key_effective,
@@ -154,20 +156,25 @@ class LLMClient:
                 continue
             try:
                 if provider == "anthropic":
-                    return self._create_anthropic(
-                        model=model or self.settings.anthropic_model_effective,
+                    model_name = model or self.settings.anthropic_model_effective
+                    text = self._create_anthropic(
+                        model=model_name,
                         system=system,
                         messages=messages,
                         max_tokens=max_tokens,
                         temperature=temperature,
                     )
-                return self._create_http(
+                    self.last_model = model_name
+                    return text
+                text = self._create_http(
                     provider=provider,
                     system=system,
                     messages=messages,
                     max_tokens=max_tokens,
                     temperature=temperature,
                 )
+                self.last_model = getattr(self.settings, f"{provider}_model", "")
+                return text
             except LLMProviderPermanentError as exc:
                 self._disabled_providers.add(provider)
                 failures.append(f"{provider}: {exc}")

@@ -27,6 +27,8 @@ from langgraph.graph import END, START, StateGraph
 from app.ai.rules import (
     apply_rules,
     fallback_question,
+    is_declined,
+    is_meaningless,
     question_has_multiple_questions,
     question_too_long,
     questions_similar,
@@ -74,6 +76,7 @@ def state_payload(state: InterviewState) -> dict[str, Any]:
         "current_competency": state.current_competency,
         "history": [entry.model_dump(mode="json") for entry in state.history],
         "completed": state.completed,
+        "model_used": state.model_used,
     }
 
 
@@ -86,6 +89,7 @@ def state_from_payload(payload: dict[str, Any]) -> InterviewState:
             "current_competency": payload.get("current_competency", ""),
             "history": payload.get("history", []),
             "completed": payload.get("completed", False),
+            "model_used": payload.get("model_used", ""),
         }
     )
 
@@ -98,6 +102,7 @@ def _interview_state(payload: InterviewGraphState) -> InterviewState:
             "current_competency": payload.get("current_competency", ""),
             "history": payload.get("history", []),
             "completed": payload.get("completed", False),
+            "model_used": payload.get("model_used", ""),
         }
     )
 
@@ -107,7 +112,10 @@ def _interview_state(payload: InterviewGraphState) -> InterviewState:
 
 def evaluate_node(payload: InterviewGraphState, *, evaluate_turn) -> dict[str, Any]:
     state = _interview_state(payload)
-    if payload.get("skip"):
+    answer = payload["answer"]
+    # Honest passes (the Skip control and typed "I don't know") short-circuit
+    # the model and are recorded as skipped: absence of evidence, never junk.
+    if payload.get("skip") or is_declined(answer):
         result = TurnResult(
             evaluation=Evaluation(
                 competency=state.current_competency,
@@ -116,10 +124,26 @@ def evaluate_node(payload: InterviewGraphState, *, evaluate_turn) -> dict[str, A
             ),
             decision=Decision.advance,
             no_answer=True,
+            skipped=True,
             why_note="The candidate chose to skip this question.",
         )
         return {"result": result.model_dump(mode="json")}
-    result = evaluate_turn(state, payload["answer"])
+    # Meaningless replies (empty, punctuation, mash) are not evidence either,
+    # but they are not skips: only these count toward the early end.
+    if is_meaningless(answer):
+        result = TurnResult(
+            evaluation=Evaluation(
+                competency=state.current_competency,
+                score=1,
+                gaps="No answer provided.",
+            ),
+            decision=Decision.advance,
+            no_answer=True,
+            skipped=False,
+            why_note="The reply contained no usable text.",
+        )
+        return {"result": result.model_dump(mode="json")}
+    result = evaluate_turn(state, answer)
     return {"result": result.model_dump(mode="json")}
 
 
@@ -270,6 +294,7 @@ def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
         decision=result.decision,
         off_topic=result.off_topic,
         no_answer=result.no_answer,
+        skipped=result.skipped,
         why_note=result.why_note,
         strengths=result.evaluation.strengths,
         gaps=result.evaluation.gaps,

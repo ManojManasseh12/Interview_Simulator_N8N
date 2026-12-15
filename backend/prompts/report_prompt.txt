@@ -18,8 +18,9 @@ Write a fair, specific report grounded ONLY in the evidence above.
   each one, e.g. "API design (turns 1, 5): concrete rate-limiter design".
 - "gaps": 2-5 short, specific bullets. Cite the turn number(s) too.
 - Never claim timing, engagement or body language; only the transcript exists.
-- If every score is 2 or below, write "None demonstrated" instead of inventing
-  a strength.
+- If every score is 2 or below but one turn recorded a real strength, present
+  it as "Limited evidence — turn N: ..." rather than "None demonstrated". Use
+  "None demonstrated" only when no turn recorded a strength at all.
 
 Do not invent evidence. Do not mention that you are an AI.
 Return ONLY valid JSON, with no prose and no markdown fences:

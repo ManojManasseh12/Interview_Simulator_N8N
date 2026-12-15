@@ -69,3 +69,26 @@ def test_pdf_does_not_leak_enum_names():
 def test_pdf_embeds_a_unicode_font():
     data = render_report_pdf(_report())
     assert b"DejaVuSans" in data
+
+
+def test_pdf_renders_a_report_without_assessable_answers():
+    report = InterviewReport(
+        session_id="INT-NOEVIDENCE",
+        job_title="Backend Engineer",
+        seniority="mid",
+        total_turns=8,
+        competencies=[],
+        overall_score=None,
+        summary="No assessable answers were given.",
+        recommendation="inconclusive",
+        competency_count=4,
+        assessed_count=0,
+        skipped_competencies=["API design"],
+        no_usable_answer_competencies=["Databases"],
+        not_assessed=["Debugging", "Communication"],
+    )
+
+    data = render_report_pdf(report, compress=False)
+
+    assert data.startswith(b"%PDF")
+    assert len(data) > 1000

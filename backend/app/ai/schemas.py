@@ -94,6 +94,8 @@ class SessionSetup(_ForgivingModel):
     candidate_email: str = ""
     candidate_profile: CandidateProfile | None = None
     invite_expires_at: datetime | None = None
+    # When the interview record was created (used as the interview date).
+    created_at: datetime | None = None
 
     @field_validator("seniority", mode="before")
     @classmethod
@@ -164,6 +166,9 @@ class TurnResult(_ForgivingModel):
     off_topic: bool = False
     # A non-answer ("na", "d", "I don't know") is not the same as a tangent.
     no_answer: bool = False
+    # An honest pass ("I don't know", the Skip button) is not evidence, but it
+    # is not meaningless input either: it never triggers the early end.
+    skipped: bool = False
     why_note: str
     next_question: str = ""
     # Which competency the next question targets. Code validates and may
@@ -206,9 +211,17 @@ class TurnLogEntry(_ForgivingModel):
     decision: Decision
     off_topic: bool = False
     no_answer: bool = False
+    # An honest pass ("I don't know", the Skip button) is absence of evidence,
+    # not meaningless input. It never counts toward the early end.
+    skipped: bool = False
     why_note: str
     strengths: str = ""
     gaps: str = ""
+
+
+def is_evidence(entry: TurnLogEntry) -> bool:
+    """Whether a completed turn contains assessable candidate evidence."""
+    return not entry.skipped and not entry.no_answer
 
 
 class InterviewState(_ForgivingModel):
@@ -219,6 +232,8 @@ class InterviewState(_ForgivingModel):
     current_competency: str = ""
     history: list[TurnLogEntry] = Field(default_factory=list)
     completed: bool = False
+    # Which provider model actually served the turns (for PDF provenance).
+    model_used: str = ""
 
     @property
     def turn_number(self) -> int:
@@ -232,11 +247,43 @@ class InterviewState(_ForgivingModel):
     def scores_by_competency(self) -> dict[str, list[int]]:
         scores: dict[str, list[int]] = {}
         for entry in self.history:
-            scores.setdefault(entry.competency, []).append(entry.score)
+            if is_evidence(entry):
+                scores.setdefault(entry.competency, []).append(entry.score)
         return scores
 
     def asked_competencies(self) -> set[str]:
         return {entry.competency for entry in self.history}
+
+    def scored_competencies(self) -> set[str]:
+        """Competencies with at least one assessable turn."""
+        return {
+            entry.competency
+            for entry in self.history
+            if is_evidence(entry)
+        }
+
+    def unassessed_competencies(self) -> list[str]:
+        """Previously asked competencies that still have no evidence."""
+        asked = self.asked_competencies()
+        scored = self.scored_competencies()
+        return [
+            competency.name
+            for competency in self.session.competencies
+            if competency.name in asked and competency.name not in scored
+        ]
+
+    def skipped_only_competencies(self) -> list[str]:
+        """Unassessed competencies with at least one skipped turn."""
+        unassessed = set(self.unassessed_competencies())
+        return [
+            competency.name
+            for competency in self.session.competencies
+            if competency.name in unassessed
+            and any(
+                entry.competency == competency.name and entry.skipped
+                for entry in self.history
+            )
+        ]
 
     def untouched_competencies(self) -> list[str]:
         asked = self.asked_competencies()
@@ -270,17 +317,26 @@ class InterviewState(_ForgivingModel):
 
     @property
     def consecutive_no_answers(self) -> int:
-        """Non-answers at the tail of the transcript (3 ends the interview)."""
+        """Meaningless answers at the tail of the transcript.
+
+        Honest passes (an explicit skip or a typed "I don't know") are absence
+        of evidence, not junk, so they are deliberately excluded: three skips
+        in a row must never end an interview.
+        """
         count = 0
         for entry in reversed(self.history):
-            if entry.no_answer:
+            if entry.no_answer and not entry.skipped:
                 count += 1
             else:
                 break
         return count
 
     def recent_scores(self, count: int) -> list[int]:
-        return [entry.score for entry in self.history[-count :]]
+        return [
+            entry.score
+            for entry in self.history
+            if is_evidence(entry)
+        ][-count:]
 
 
 class CompetencyScore(_ForgivingModel):
@@ -308,8 +364,11 @@ class InterviewReport(_ForgivingModel):
     job_title: str
     seniority: Seniority
     total_turns: int = Field(ge=1)
+    # Who was interviewed and when, for the PDF header.
+    candidate_name: str = ""
+    interview_date: datetime | None = None
     competencies: list[CompetencyScore]
-    overall_score: float = Field(ge=1.0, le=5.0)
+    overall_score: float | None = Field(default=None, ge=1.0, le=5.0)
     summary: str
     recommendation: str  # "strong-hire" | "hire" | "maybe" | "no-hire" | "inconclusive"
     strengths: list[str] = Field(default_factory=list)
@@ -317,8 +376,12 @@ class InterviewReport(_ForgivingModel):
     # Coverage: how much of the role was actually assessed.
     competency_count: int = 0
     assessed_count: int = 0
+    skipped_competencies: list[str] = Field(default_factory=list)
+    no_usable_answer_competencies: list[str] = Field(default_factory=list)
     not_assessed: list[str] = Field(default_factory=list)
     ended_early: bool = False
+    # Plain-language cause of an early end (typed non-answers vs skips).
+    ended_early_reason: str = ""
     # Short answer excerpts, one per assessed competency.
     evidence: list[CompetencyEvidence] = Field(default_factory=list)
     # Which model produced the narrative (for the PDF's provenance line).

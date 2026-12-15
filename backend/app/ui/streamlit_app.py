@@ -276,8 +276,18 @@ def _render_report(report: InterviewReport, history, pdf_bytes: bytes | None = N
     st.divider()
     st.markdown("### Final report")
     col_a, col_b, col_c = st.columns(3)
-    col_a.metric("Overall score", f"{report.overall_score:.2f} / 5")
-    col_b.metric("Recommendation", report.recommendation)
+    col_a.metric(
+        "Overall score",
+        f"{report.overall_score:.2f} / 5"
+        if report.overall_score is not None
+        else "—",
+    )
+    col_b.metric(
+        "Recommendation",
+        report.recommendation
+        if report.overall_score is not None
+        else "Insufficient evidence",
+    )
     col_c.metric("Turns", report.total_turns)
 
     st.markdown("#### Score by competency")
@@ -291,6 +301,28 @@ def _render_report(report: InterviewReport, history, pdf_bytes: bytes | None = N
                 "Turns": s.turns,
             }
             for s in report.competencies
+        ]
+        + [
+            {"Competency": name, "Average": "Skipped", "Weight": "—", "Turns": "—"}
+            for name in report.skipped_competencies
+        ]
+        + [
+            {
+                "Competency": name,
+                "Average": "No usable answer",
+                "Weight": "—",
+                "Turns": "—",
+            }
+            for name in report.no_usable_answer_competencies
+        ]
+        + [
+            {
+                "Competency": name,
+                "Average": "Not assessed",
+                "Weight": "—",
+                "Turns": 0,
+            }
+            for name in report.not_assessed
         ]
     )
 

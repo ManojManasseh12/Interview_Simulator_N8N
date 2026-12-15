@@ -200,6 +200,156 @@ def test_admin_can_create_and_delete(api_factory):
     assert api.client.get(f"/api/sessions/{session_id}", headers=admin).status_code == 404
 
 
+def test_list_sessions_supports_search_and_pagination(api_factory):
+    api = api_factory(auth_disabled=False)
+    admin = auth_header(
+        create_access_token(subject="manager", role="admin", settings=api.settings)
+    )
+
+    first = api.client.post(
+        "/api/sessions",
+        json={**SESSION_BODY, "job_title": "Backend Engineer"},
+        headers=admin,
+    )
+    second = api.client.post(
+        "/api/sessions",
+        json={**SESSION_BODY, "job_title": "Data Platform Engineer"},
+        headers=admin,
+    )
+    assert first.status_code == 201 and second.status_code == 201
+    first_id = first.json()["session"]["session_id"]
+    second_id = second.json()["session"]["session_id"]
+    status = first.json()["session"]["status"]
+
+    search = api.client.get(
+        "/api/sessions", params={"q": "data platform"}, headers=admin
+    )
+    assert search.status_code == 200
+    assert [item["session_id"] for item in search.json()] == [second_id]
+
+    filtered = api.client.get(
+        "/api/sessions", params={"status": status}, headers=admin
+    )
+    assert {item["session_id"] for item in filtered.json()} == {first_id, second_id}
+
+    page = api.client.get("/api/sessions", params={"limit": 1}, headers=admin)
+    assert page.status_code == 200
+    assert len(page.json()) == 1
+
+    invalid = api.client.get("/api/sessions", params={"limit": 0}, headers=admin)
+    assert invalid.status_code == 422
+
+
+def test_candidate_responses_never_include_scores_or_judgements(api_factory):
+    api = api_factory(auth_disabled=False)
+    admin = auth_header(
+        create_access_token(subject="manager", role="admin", settings=api.settings)
+    )
+    created = api.client.post("/api/sessions", json=SESSION_BODY, headers=admin)
+    assert created.status_code == 201
+    session_id = created.json()["session"]["session_id"]
+
+    candidate = auth_header(
+        create_access_token(
+            subject="ada@example.com",
+            role="candidate",
+            session_id=session_id,
+            settings=api.settings,
+        )
+    )
+
+    body: dict = {}
+    for _ in range(12):
+        response = api.client.post(
+            f"/api/sessions/{session_id}/answers",
+            json={"answer": "A concrete answer with trade-offs."},
+            headers=candidate,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        for field in (
+            "score",
+            "decision",
+            "strengths",
+            "gaps",
+            "off_topic",
+            "why_note",
+        ):
+            assert field not in body["turn"]
+        if body["completed"]:
+            break
+    else:
+        pytest.fail("interview never completed")
+
+    state = api.client.get(f"/api/sessions/{session_id}", headers=candidate)
+    assert state.status_code == 200
+    for entry in state.json()["history"]:
+        for field in (
+            "score",
+            "decision",
+            "strengths",
+            "gaps",
+            "off_topic",
+            "why_note",
+        ):
+            assert field not in entry
+        assert entry["question"] and entry["answer"]
+
+    # Scored reports (screen and PDF) are reviewer-only, enforced by the API.
+    assert (
+        api.client.get(f"/api/sessions/{session_id}/report", headers=candidate).status_code
+        == 403
+    )
+    assert (
+        api.client.get(
+            f"/api/sessions/{session_id}/report.pdf", headers=candidate
+        ).status_code
+        == 403
+    )
+
+    # The reviewer still sees everything, and the list row carries the score.
+    report = api.client.get(f"/api/sessions/{session_id}/report", headers=admin)
+    assert report.status_code == 200
+    assert report.json()["overall_score"] >= 1.0
+
+    listed = api.client.get("/api/sessions", headers=admin)
+    assert listed.status_code == 200
+    row = next(item for item in listed.json() if item["session_id"] == session_id)
+    assert row["score"] == report.json()["overall_score"]
+    assert row["recommendation"] == report.json()["recommendation"]
+    assert row["max_turns"] >= 8
+
+
+def test_skip_only_interview_report_and_pdf_return_inconclusive(api_factory):
+    api = api_factory()
+    created = api.client.post("/api/sessions", json=SESSION_BODY)
+    assert created.status_code == 201
+    session_id = created.json()["session"]["session_id"]
+
+    for _ in range(12):
+        response = api.client.post(
+            f"/api/sessions/{session_id}/answers",
+            json={"skip": True},
+        )
+        assert response.status_code == 200
+        if response.json()["completed"]:
+            break
+    else:
+        pytest.fail("skip-only interview never completed")
+
+    report = api.client.get(f"/api/sessions/{session_id}/report")
+    assert report.status_code == 200
+    report_body = report.json()
+    assert report_body["recommendation"] == "inconclusive"
+    assert report_body["overall_score"] is None
+    assert report_body["assessed_count"] == 0
+
+    pdf = api.client.get(f"/api/sessions/{session_id}/report.pdf")
+    assert pdf.status_code == 200
+    assert pdf.headers["content-type"].startswith("application/pdf")
+    assert pdf.content.startswith(b"%PDF-")
+
+
 def test_rate_limit_returns_429_with_retry_after(api_factory):
     api = api_factory(rate_limit_per_minute=2, rate_limit_window_seconds=30)
 

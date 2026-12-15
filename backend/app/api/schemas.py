@@ -99,6 +99,9 @@ class SessionSummary(BaseModel):
     seniority: str
     status: str
     turns: int
+    max_turns: int
+    score: float | None = None
+    recommendation: str | None = None
     candidate_name: str = ""
     candidate_email: str = ""
     updated_at: str | None = None

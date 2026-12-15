@@ -29,9 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.ai.interviewer import InterviewEngine  # noqa: E402
 from app.ai.report import (  # noqa: E402
-    aggregate_scores,
-    overall_score,
-    recommendation_from_score,
+    build_report,
 )
 from app.core.config import Settings  # noqa: E402
 
@@ -106,18 +104,14 @@ def run_scenario(scenario: dict[str, Any]) -> list[str]:
         job_description=setup["job_description"],
         seniority=setup.get("seniority", "mid"),
     )
-    for index in range(len(turns)):
+    # Answers drive the transcript: a skipped turn never calls the model, so
+    # ``turns`` scripts only the evaluated turns and may be shorter.
+    for index in range(len(answers)):
         state = engine.submit_answer(state, answers[index])
 
     expect = scenario["expect"]
-    scores = aggregate_scores(state)
-    overall = overall_score(scores)
-    recommendation = recommendation_from_score(
-        overall,
-        assessed_count=len(scores),
-        competency_count=len(state.session.competencies),
-        ended_early=state.session.status == "ended_early",
-    )
+    report = build_report(state, client=NoSummaryClient(), settings=_settings())
+    recommendation = report.recommendation
     failures: list[str] = []
 
     if state.completed is not expect["completed"]:
@@ -143,9 +137,24 @@ def run_scenario(scenario: dict[str, Any]) -> list[str]:
             f"first decision={state.history[0].decision}, expected {expect['first_decision']}"
         )
     if recommendation != expect["recommendation"]:
-        failures.append(
-            f"recommendation={recommendation} ({overall:.2f}), expected {expect['recommendation']}"
+        score_text = (
+            f"{report.overall_score:.2f}"
+            if report.overall_score is not None
+            else "no score"
         )
+        failures.append(
+            f"recommendation={recommendation} ({score_text}), expected {expect['recommendation']}"
+        )
+    if "assessed_count" in expect and report.assessed_count != expect["assessed_count"]:
+        failures.append(
+            f"assessed_count={report.assessed_count}, expected {expect['assessed_count']}"
+        )
+    if "skipped_turns" in expect:
+        skipped_turns = sum(1 for entry in state.history if entry.skipped)
+        if skipped_turns != expect["skipped_turns"]:
+            failures.append(
+                f"skipped_turns={skipped_turns}, expected {expect['skipped_turns']}"
+            )
 
     # Probe cap: no competency may be probed more than three times in a row.
     run = 0
@@ -162,6 +171,13 @@ def run_scenario(scenario: dict[str, Any]) -> list[str]:
 
     engine.close()
     return failures
+
+
+class NoSummaryClient:
+    """Keep report evals deterministic and offline by forcing heuristic prose."""
+
+    def json_object(self, **kwargs) -> dict[str, Any]:
+        raise RuntimeError("offline eval has no report-summary provider")
 
 
 def main() -> int:

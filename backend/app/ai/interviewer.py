@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
@@ -31,7 +31,6 @@ from app.ai.prompts import (
 )
 from app.ai.rules import (
     MAX_QUESTION_WORDS,
-    is_no_answer,
     question_has_multiple_questions,
     question_too_long,
     truncate_question,
@@ -146,6 +145,7 @@ class InterviewEngine:
             candidate_email=candidate_email.strip().lower(),
             candidate_profile=candidate_profile,
             invite_expires_at=invite_expires_at,
+            created_at=datetime.now(timezone.utc),
         )
         logger.info(
             "Created session %s for %r (%s) with %d competencies",
@@ -194,6 +194,7 @@ class InterviewEngine:
             candidate_name=candidate_name.strip(),
             candidate_email=email,
             invite_expires_at=expires_at,
+            created_at=datetime.now(timezone.utc),
         )
         logger.info(
             "Created invited session %s for %s (%r)",
@@ -238,6 +239,7 @@ class InterviewEngine:
             candidate_email=session.candidate_email,
             candidate_profile=profile,
             invite_expires_at=session.invite_expires_at,
+            created_at=session.created_at,
         )
         logger.info(
             "Started invited session %s with %d competencies",
@@ -316,7 +318,10 @@ class InterviewEngine:
         clean_answer = "I don't know" if skip else answer.strip() or "(no answer given)"
         payload = state_payload(state)
         payload["answer"] = clean_answer
-        payload["skip"] = skip or is_no_answer(clean_answer)
+        # The explicit Skip control short-circuits the model. Typed honest
+        # passes and meaningless replies are classified by the graph from the
+        # text, so a mash reply is not mistaken for a deliberate skip.
+        payload["skip"] = skip
         config = {
             "configurable": {"thread_id": state.session.session_id},
             "run_name": f"interview-turn-{state.turn_number}",
@@ -331,7 +336,13 @@ class InterviewEngine:
             ),
         }
         result = self._graph.invoke(payload, config=config)
-        return state_from_payload(result)
+        state = state_from_payload(result)
+        # Record the model that actually served this turn (fallback providers
+        # included), so the report's provenance line is not a guess.
+        served = getattr(self.client, "last_model", "")
+        if served:
+            state.model_used = served
+        return state
 
     # ── internals ─────────────────────────────────────────────
     def _evaluate_turn(self, state: InterviewState, answer: str) -> TurnResult:

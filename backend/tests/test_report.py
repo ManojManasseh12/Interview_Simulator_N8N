@@ -7,6 +7,7 @@ from app.ai.report import (
     build_report,
     overall_score,
     recommendation_from_score,
+    render_report_markdown,
 )
 from app.ai.schemas import CompetencyScore
 from tests.conftest import make_entry
@@ -23,6 +24,99 @@ def test_aggregate_scores_averages_per_competency(state):
     assert scores["API design"].turns == 2
     assert scores["Databases"].average == 3.0
     assert "Debugging" not in scores  # never asked
+
+
+def test_non_evidence_turns_do_not_change_competency_averages(state):
+    state.history = [
+        make_entry(1, "API design", 1, "advance", no_answer=True),
+        make_entry(2, "API design", 5, "advance"),
+        make_entry(3, "Databases", 1, "advance", no_answer=True),
+        make_entry(4, "Databases", 1, "advance"),
+    ]
+    state.history[2].skipped = True
+
+    scores = {score.competency: score for score in aggregate_scores(state)}
+
+    assert scores["API design"].average == 5.0
+    assert scores["API design"].turns == 1
+    assert scores["Databases"].average == 1.0
+    assert scores["Databases"].turns == 1
+
+
+def test_coverage_counts_only_competencies_with_evidence(state, settings):
+    state.session.competencies[0].weight = 1
+    state.session.competencies[1].weight = 1
+    state.session.competencies[2].weight = 1
+    state.session.competencies[3].weight = 5
+    state.history = [
+        make_entry(1, "API design", 5, "advance"),
+        make_entry(2, "Databases", 1, "advance", no_answer=True),
+        make_entry(3, "Debugging", 1, "advance", no_answer=True),
+    ]
+    state.history[2].skipped = True
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no summary provider")),
+        settings=settings,
+    )
+
+    assert report.assessed_count == 1
+    assert report.recommendation == "inconclusive"
+    assert report.skipped_competencies == ["Debugging"]
+    assert report.no_usable_answer_competencies == ["Databases"]
+    assert report.not_assessed == ["Communication"]
+
+
+def test_junk_only_interview_builds_inconclusive_no_score_report(state, settings):
+    state.session.status = "ended_early"
+    state.history = [
+        make_entry(1, "API design", 1, "advance", no_answer=True),
+        make_entry(2, "API design", 1, "advance", no_answer=True),
+        make_entry(3, "API design", 1, "advance", no_answer=True),
+    ]
+
+    report = build_report(state, settings=settings)
+
+    assert report.recommendation == "inconclusive"
+    assert report.overall_score is None
+    assert report.summary == "No assessable answers were given."
+    assert report.assessed_count == 0
+    assert report.no_usable_answer_competencies == ["API design"]
+    assert set(report.not_assessed) == {
+        "Databases",
+        "Debugging",
+        "Communication",
+    }
+
+
+def test_skip_only_interview_builds_inconclusive_no_score_report(state, settings):
+    state.history = [
+        make_entry(index, ("API design", "Databases", "Debugging", "Communication")[
+            (index - 1) % 4
+        ], 1, "advance", no_answer=True)
+        for index in range(1, 9)
+    ]
+    for entry in state.history:
+        entry.skipped = True
+
+    report = build_report(state, settings=settings)
+
+    assert report.recommendation == "inconclusive"
+    assert report.overall_score is None
+    assert report.summary == "No assessable answers were given."
+    assert report.assessed_count == 0
+    assert set(report.skipped_competencies) == {
+        "API design",
+        "Databases",
+        "Debugging",
+        "Communication",
+    }
+    assert report.not_assessed == []
+    markdown = render_report_markdown(report)
+    assert "— (insufficient evidence)" in markdown
+    assert "0 of 4 competencies assessed" in markdown
+    assert "| API design | Skipped |" in markdown
 
 
 def test_overall_score_is_weighted():
@@ -109,7 +203,8 @@ def test_early_end_is_inconclusive_and_does_not_invent_strengths(state, settings
     report = build_report(state, client=_FakeClient(error=RuntimeError("no llm")), settings=settings)
     assert report.recommendation == "inconclusive"
     assert report.ended_early is True
-    assert report.strengths == ["None demonstrated"]
+    assert report.overall_score is None
+    assert report.strengths == []
 
 
 def test_weighted_coverage_controls_inconclusive_recommendation(state, settings):

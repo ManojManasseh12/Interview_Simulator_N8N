@@ -12,7 +12,7 @@ from datetime import datetime
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-from app.ai.schemas import InterviewReport, TurnLogEntry
+from app.ai.schemas import InterviewReport, TurnLogEntry, is_evidence
 from app.core.config import PROJECT_ROOT
 
 FONT_DIR = PROJECT_ROOT / "assets" / "fonts"
@@ -29,6 +29,31 @@ _RECOMMENDATION_COLORS = {
 }
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+_SENIORITY_LABELS = {"junior": "Junior", "mid": "Mid", "senior": "Senior"}
+_DECISION_LABELS = {
+    "probe": "Probe",
+    "advance": "Advance",
+    "escalate": "Escalate",
+    "redirect": "Redirect",
+}
+
+
+def seniority_label(value: object) -> str:
+    """Capitalise a seniority band for display ("mid" -> "Mid")."""
+    raw = getattr(value, "value", str(value))
+    return _SENIORITY_LABELS.get(str(raw).lower(), str(raw).title())
+
+
+def decision_label(value: object) -> str:
+    """Capitalise a decision label for display ("probe" -> "Probe")."""
+    raw = getattr(value, "value", str(value))
+    return _DECISION_LABELS.get(str(raw).lower(), str(raw).title())
+
+
+def turns_label(count: int) -> str:
+    """Write "1 turn" and "4 turns", never "4 turn(s)"."""
+    return f"{count} turn" if count == 1 else f"{count} turns"
 
 
 def _safe(text: str) -> str:
@@ -50,16 +75,17 @@ class _ReportPDF(FPDF):
     font_family = "Helvetica"
 
     def header(self) -> None:
-        # Dark header band with the product name on every page.
+        # Dark header band with the product name and a small subtitle on every page.
         self.set_fill_color(24, 24, 27)
         self.rect(0, 0, self.w, 16, style="F")
         self.set_text_color(255, 255, 255)
         self.set_font(self.font_family, "B", 9)
         self.set_xy(self.l_margin, 4)
-        self.cell(0, 8, _safe("Adaptive Interview Simulator"), align="L")
-        self.set_xy(self.l_margin, 4)
+        self.cell(24, 8, _safe("Cuewise"), align="L")
         self.set_font(self.font_family, "", 8)
         self.set_text_color(200, 200, 205)
+        self.cell(64, 8, _safe("Adaptive Interview Simulator"), align="L")
+        self.set_xy(self.l_margin, 4)
         self.cell(0, 8, _safe("Decision support, not an automated decision"), align="R")
         self.set_text_color(0, 0, 0)
         self.set_y(22)
@@ -128,6 +154,27 @@ def _recommendation_chip(pdf: FPDF, recommendation: str) -> None:
     pdf.set_xy(x + width + 4, y)
 
 
+def _coverage_bar(pdf: FPDF, assessed: int, total: int) -> None:
+    """A thin coverage bar beside the recommendation chip."""
+    x = pdf.get_x()
+    y = pdf.get_y() + 2
+    width, height = 48, 4
+    ratio = assessed / total if total else 0
+    pdf.set_fill_color(226, 229, 236)
+    pdf.rect(x, y, width, height, style="F")
+    pdf.set_fill_color(70, 110, 200)
+    pdf.rect(x, y, width * max(0.0, min(1.0, ratio)), height, style="F")
+    pdf.set_xy(x, y + height + 1)
+    pdf.set_font(pdf.font_family, "", 8)
+    pdf.set_text_color(105, 108, 116)
+    label = (
+        f"{assessed} of {total} assessed" if total else "Coverage unavailable"
+    )
+    pdf.cell(0, 4, _safe(label))
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_xy(pdf.l_margin, y + height + 6)
+
+
 def render_report_pdf(
     report: InterviewReport,
     history: list[TurnLogEntry] | None = None,
@@ -151,8 +198,19 @@ def render_report_pdf(
         0,
         6,
         _safe(
-            f"{report.job_title}  ·  {getattr(report.seniority, 'value', report.seniority)}"
+            f"{report.job_title}  ·  {seniority_label(report.seniority)}"
             f"  ·  {report.session_id}"
+        ),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    interview_date = report.interview_date or datetime.now()
+    pdf.cell(
+        0,
+        6,
+        _safe(
+            f"Candidate: {report.candidate_name or 'Not specified'}"
+            f"  ·  Interview date: {interview_date.strftime('%Y-%m-%d')}"
         ),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
@@ -161,8 +219,7 @@ def render_report_pdf(
         0,
         6,
         _safe(
-            f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-            f"  ·  {report.total_turns} turns"
+            f"{turns_label(report.total_turns)}"
             + (f"  ·  Model: {report.model}" if report.model else "")
         ),
         new_x=XPos.LMARGIN,
@@ -171,17 +228,22 @@ def render_report_pdf(
     pdf.set_text_color(0, 0, 0)
     pdf.ln(5)
 
-    # Headline result: score, recommendation chip, coverage.
+    # Headline result: score, recommendation chip, coverage bar.
     pdf.set_font(pdf.font_family, "B", 15)
+    overall_score_text = (
+        f"{report.overall_score:.1f} / 5"
+        if report.overall_score is not None
+        else "— (insufficient evidence)"
+    )
     pdf.cell(
         0,
         9,
-        _safe(f"Overall score: {report.overall_score:.2f} / 5"),
+        _safe(f"Overall score: {overall_score_text}"),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
     _recommendation_chip(pdf, report.recommendation)
-    pdf.ln(9)
+    _coverage_bar(pdf, report.assessed_count, report.competency_count)
     pdf.set_font(pdf.font_family, "", 9)
     pdf.set_text_color(105, 108, 116)
     coverage = (
@@ -191,6 +253,13 @@ def render_report_pdf(
     )
     if report.not_assessed:
         coverage += f"  —  not assessed: {', '.join(report.not_assessed)}"
+    if report.skipped_competencies:
+        coverage += f"  —  skipped: {', '.join(report.skipped_competencies)}"
+    if report.no_usable_answer_competencies:
+        coverage += (
+            "  —  no usable answer: "
+            f"{', '.join(report.no_usable_answer_competencies)}"
+        )
     pdf.multi_cell(
         0, 5.5, _safe(coverage), new_x=XPos.LMARGIN, new_y=YPos.NEXT
     )
@@ -199,14 +268,17 @@ def render_report_pdf(
         pdf.multi_cell(
             0,
             5.5,
-            _safe("This interview ended early because the candidate gave no answers."),
+            _safe(
+                report.ended_early_reason
+                or "This interview ended early with insufficient evidence."
+            ),
             new_x=XPos.LMARGIN,
             new_y=YPos.NEXT,
         )
     pdf.set_text_color(0, 0, 0)
     pdf.ln(4)
 
-    # Competency table, including greyed "Not assessed" rows.
+    # Competency table includes every topic and distinguishes missing evidence.
     pdf.set_font(pdf.font_family, "B", 12)
     pdf.cell(0, 8, _safe("Score by competency"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     widths = [87, 33, 33, 27]
@@ -216,7 +288,7 @@ def render_report_pdf(
             pdf,
             [
                 score.competency,
-                f"{score.average:.2f}",
+                f"{score.average:.1f}",
                 str(score.weight),
                 str(score.turns),
             ],
@@ -229,6 +301,12 @@ def render_report_pdf(
             [name, "Not assessed", str(weights.get(name, "—")), "0"],
             widths,
             muted=True,
+        )
+    for name in report.skipped_competencies:
+        _table_row(pdf, [name, "Skipped", "—", "—"], widths, muted=True)
+    for name in report.no_usable_answer_competencies:
+        _table_row(
+            pdf, [name, "No usable answer", "—", "—"], widths, muted=True
         )
     pdf.ln(5)
 
@@ -283,18 +361,53 @@ def render_report_pdf(
         pdf.add_page()
         pdf.set_font(pdf.font_family, "B", 13)
         pdf.cell(0, 9, _safe("Transcript"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        pdf.ln(2)
+        pdf.ln(1)
+
+        # Score table: same style as the competency table on page one.
+        transcript_widths = [14, 82, 22, 34, 28]
+        _table_header(
+            pdf, ["Turn", "Competency", "Score", "Decision", "Status"], transcript_widths
+        )
         for entry in history:
-            decision = getattr(entry.decision, "value", entry.decision)
-            marker = " · OFF-TOPIC" if entry.off_topic else ""
-            marker += " · NO ANSWER" if entry.no_answer else ""
+            evidence = is_evidence(entry)
+            status = (
+                "Answered"
+                if evidence
+                else ("Skipped" if entry.skipped else "No usable answer")
+            )
+            _table_row(
+                pdf,
+                [
+                    str(entry.turn_number),
+                    entry.competency,
+                    f"{entry.score}/5" if evidence else "—",
+                    decision_label(entry.decision) if evidence else "—",
+                    status,
+                ],
+                transcript_widths,
+                muted=not evidence,
+            )
+        pdf.ln(5)
+
+        for entry in history:
+            evidence = is_evidence(entry)
+            marker = " · Off-topic" if evidence and entry.off_topic else ""
+            if entry.skipped:
+                marker += " · Skipped"
+            elif entry.no_answer:
+                marker += " · No usable answer"
             pdf.set_font(pdf.font_family, "B", 9.5)
             pdf.multi_cell(
                 0,
                 5.5,
                 _safe(
-                    f"Turn {entry.turn_number} · {entry.competency} · "
-                    f"score {entry.score}/5 · decision {decision}{marker}"
+                    f"Turn {entry.turn_number} · {entry.competency}"
+                    + (
+                        f" · score {entry.score}/5 · {decision_label(entry.decision)}"
+                        if evidence
+                        else ""
+                    )
+                    + marker
                 ),
                 new_x=XPos.LMARGIN,
                 new_y=YPos.NEXT,
@@ -306,15 +419,16 @@ def render_report_pdf(
             pdf.multi_cell(
                 0, 5, _safe(f"A: {entry.answer}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT
             )
-            pdf.set_text_color(90, 94, 102)
-            pdf.multi_cell(
-                0,
-                5,
-                _safe(f"Why this follow-up: {entry.why_note}"),
-                new_x=XPos.LMARGIN,
-                new_y=YPos.NEXT,
-            )
-            pdf.set_text_color(0, 0, 0)
+            if evidence:
+                pdf.set_text_color(90, 94, 102)
+                pdf.multi_cell(
+                    0,
+                    5,
+                    _safe(f"Why this follow-up: {entry.why_note}"),
+                    new_x=XPos.LMARGIN,
+                    new_y=YPos.NEXT,
+                )
+                pdf.set_text_color(0, 0, 0)
             pdf.ln(3)
 
     output = pdf.output()

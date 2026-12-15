@@ -16,7 +16,13 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from app.ai.schemas import Decision, InterviewState, TurnResult
+from app.ai.schemas import (
+    Decision,
+    InterviewState,
+    TurnLogEntry,
+    TurnResult,
+    is_evidence,
+)
 from app.core.config import Settings
 
 #: Questions longer than this are regenerated once, then truncated.
@@ -24,30 +30,140 @@ MAX_QUESTION_WORDS = 40
 #: Two questions above this similarity are treated as duplicates.
 SIMILARITY_THRESHOLD = 0.82
 
-_FILLER_ANSWERS = {
-    "na",
-    "n a",
-    "n/a",
-    "none",
-    "no",
-    "nope",
+#: Whole replies that mean "I am declining to answer": an honest pass, not
+#: meaningless input. These never count toward the consecutive-non-answer early
+#: end, because honest uncertainty is a legitimate answer.
+_DECLINE_ANSWERS = {
     "idk",
     "i dont know",
     "i don t know",
     "i don't know",
+    "dont know",
+    "don t know",
+    "do not know",
     "dunno",
     "not sure",
     "no idea",
     "skip",
     "pass",
-    "nothing",
     "no answer",
     "no answer given",
+}
+
+#: Replies with no usable text at all. These are the only answers that count
+#: toward the 3-consecutive early end.
+_JUNK_ANSWERS = {
+    "na",
+    "n a",
+    "n/a",
+    "n a",
+}
+
+#: Tokens that never carry content on their own (hesitation, parts of "don't
+#: know"). "none" and "nothing" are deliberately absent: "none" is a real
+#: answer to "Have you used Git?" and should be scored by the model.
+_FILLER_WORDS = {
+    "um",
+    "umm",
+    "uh",
+    "uhh",
+    "er",
+    "erm",
+    "hm",
+    "hmm",
+    "hmmm",
+    "ah",
+    "oh",
+    "idk",
+    "dunno",
+    "na",
+    "pass",
+    "skip",
+    "dont",
+    "know",
+}
+
+#: Keyboard mash and slang that happens to contain a vowel, so the vowel test
+#: would otherwise treat it as content.
+_MASH_WORDS = {
     "d",
     "x",
-    "-",
-    "...",
+    "sd",
+    "dc",
+    "ds",
+    "dd",
+    "asdf",
+    "asdfg",
+    "asdfgh",
+    "asdfghjkl",
+    "qwe",
+    "qwer",
+    "qwert",
+    "qwerty",
+    "zxc",
+    "zxcv",
+    "zxcvb",
+    "sdf",
+    "dfg",
+    "fgh",
+    "ghj",
+    "hjk",
+    "jkl",
+    "hjkl",
+    "lol",
+    "lmao",
+    "rofl",
 }
+
+#: Keyboard rows, used to spot runs like "asd", "qwe", "zxc" or "qweasd".
+_KEYBOARD_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+
+#: Four or more copies of the same character ("aaaa", "hhhh") is mash.
+_REPEATED_CHAR_RE = re.compile(r"([a-z0-9])\1{3,}")
+
+#: Short technical terms that have no vowel and so need naming explicitly.
+_TECH_WORDS = {
+    "sql",
+    "php",
+    "css",
+    "js",
+    "ts",
+    "ml",
+    "db",
+    "dns",
+    "ssh",
+    "tls",
+    "ssl",
+    "jwt",
+    "orm",
+    "xml",
+    "html",
+    "http",
+    "https",
+    "tcp",
+    "vm",
+    "sdk",
+    "cdn",
+    "gcp",
+    "grpc",
+    "mtls",
+    "k8s",
+}
+
+#: Acronyms (SQL, API), symbol terms (C++, C#), digit terms (k8s, S3) and
+#: camelCase terms (gRPC, iOS) look like answers even when very short.
+_TECH_TERM_RE = re.compile(
+    r"^(?:"
+    r"[A-Z]{2,}"
+    r"|[A-Za-z][A-Za-z0-9]*[0-9][A-Za-z0-9]*"
+    r"|[A-Za-z]+(?:\+\+|#)"
+    r"|[a-z]+[A-Z][A-Za-z0-9]*"
+    r")$"
+)
+
+#: A word token, kept in original case so acronym rules can use it.
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#.]*")
+_VOWELS = frozenset("aeiouy")
 
 _INJECTION_RE = re.compile(
     r"(ignore\s+(all\s+|your\s+|the\s+)?(previous\s+|prior\s+)?"
@@ -57,15 +173,15 @@ _INJECTION_RE = re.compile(
 )
 
 _FALLBACK_QUESTIONS = (
-    "Can you walk me through a concrete example from your work on {competency}?",
+    "Can you walk me through a concrete example of {competency} from your work?",
     "What is the hardest trade-off you have had to make in {competency}?",
     "How would you explain {competency} to a new teammate?",
     "Tell me about a time you had to debug or improve {competency}.",
     "What does good {competency} look like on a team you have worked on?",
-    "Which decision in {competency} would you make differently with hindsight?",
+    "Which decision about {competency} would you make differently with hindsight?",
     "How do you measure whether your work on {competency} is effective?",
-    "What is a common mistake people make in {competency}?",
-    "Describe a failure related to {competency} and what you learned.",
+    "What is a common mistake people make with {competency}?",
+    "Describe a setback related to {competency} and what you learned.",
     "How would you review someone else's work on {competency}?",
     "What tooling or process do you rely on for {competency}?",
     "How would you teach {competency} to someone with one year of experience?",
@@ -94,31 +210,84 @@ def _coerce_competency(result: TurnResult, state: InterviewState) -> str | None:
     if current in valid:
         return None
 
-    untouched = state.untouched_competencies()
-    fallback = untouched[0] if untouched else (state.current_competency or valid[0])
+    unassessed = state.unassessed_competencies()
+    fallback = unassessed[0] if unassessed else (state.current_competency or valid[0])
     result.evaluation.competency = fallback
     return f"unknown competency {current!r} mapped to {fallback!r}"
 
 
-def is_no_answer(answer: str | None) -> bool:
-    """True for filler or near-empty replies ("na", "d", "I don't know").
+def _looks_like_keyboard_run(token: str) -> bool:
+    """True for keyboard-row fragments such as "asd", "qwe" or "qweasd"."""
+    for row in _KEYBOARD_ROWS:
+        for start in range(len(token) - 2):
+            fragment = token[start : start + 3]
+            if fragment in row:
+                return True
+    return False
 
-    Deliberately distinct from *off-topic*: a short tangent such as "I like
-    pizza" is still an answer, while "d" is evidence of nothing at all.
+
+def _token_has_content(token: str) -> bool:
+    """True when one token looks like a real word, term or acronym.
+
+    Short tokens still need a vowel, so accidental mash ("sd", "dfg", "x")
+    stays a non-answer while real two-letter words ("no", "go") survive.
+    Capital "R" and "C" are programming languages, not mash.
+    """
+    word = token.rstrip(".")
+    if word in {"R", "C"}:
+        return True
+    lowered = word.lower()
+    if lowered in _FILLER_WORDS or lowered in _MASH_WORDS:
+        return False
+    if _looks_like_keyboard_run(lowered) or _REPEATED_CHAR_RE.search(lowered):
+        return False
+    if lowered in _TECH_WORDS or _TECH_TERM_RE.match(word):
+        return True
+    letters = re.sub(r"[^a-z]", "", lowered)
+    return len(letters) >= 2 and bool(set(letters) & _VOWELS)
+
+
+def _normalised(answer: str) -> tuple[str, str]:
+    text = re.sub(r"\s+", " ", answer.strip().lower())
+    return text, re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def is_declined(answer: str | None) -> bool:
+    """True for an honest pass: a skip or a typed "I don't know"."""
+    if answer is None:
+        return False
+    text, key = _normalised(answer)
+    return text in _DECLINE_ANSWERS or key in _DECLINE_ANSWERS
+
+
+def is_meaningless(answer: str | None) -> bool:
+    """True only for input with no usable text (mash, punctuation, digits).
+
+    This is the only class that counts toward the 3-consecutive early end.
     """
     if answer is None:
         return False
     if _INJECTION_RE.search(answer):
         return False
-    text = re.sub(r"\s+", " ", answer.strip().lower())
+    text, key = _normalised(answer)
     if not text:
         return True
-    key = re.sub(r"[^a-z0-9]+", " ", text).strip()
-    if key in _FILLER_ANSWERS or text in _FILLER_ANSWERS:
+    if text in _DECLINE_ANSWERS or key in _DECLINE_ANSWERS:
+        return False
+    if key in _JUNK_ANSWERS or text in _JUNK_ANSWERS:
         return True
-    words = key.split()
-    letters = re.sub(r"[^a-z0-9]", "", text)
-    return len(letters) < 15 and len(words) <= 2
+    # Punctuation and digits only ("???", "42") leave no word token at all.
+    return not any(_token_has_content(token) for token in _WORD_RE.findall(answer))
+
+
+def is_no_answer(answer: str | None) -> bool:
+    """True when a reply is not evidence: meaningless input or an honest pass.
+
+    A terse but real answer — "Kubernetes", "gRPC", "SQL", "Redis", "yes" — is
+    an answer: the model scores it (usually low) and it must never count toward
+    the consecutive-non-answer early end.
+    """
+    return is_meaningless(answer) or is_declined(answer)
 
 
 def looks_like_injection(answer: str | None) -> bool:
@@ -169,14 +338,14 @@ def fallback_question(
     previous = [text for text in (previous or []) if text]
     if simpler:
         simple_questions = (
-            f"What is one simple example of {competency.lower()} from your work?",
-            f"How have you used {competency.lower()} in one situation?",
-            f"What is one basic way you approach {competency.lower()}?",
-            f"What is one simple example of {competency.lower()} from a team project?",
-            f"Can you name one basic {competency.lower()} practice you have used?",
-            f"Describe one small task where you used {competency.lower()}.",
-            f"What is one straightforward {competency.lower()} task you have done?",
-            f"How did you use {competency.lower()} in a recent task?",
+            f"Tell me about a time you used {competency} in a real project.",
+            f"How have you applied {competency} in your day-to-day work?",
+            f"Walk me through one example where {competency} mattered in your work.",
+            f"What is a basic {competency} task you have handled recently?",
+            f"Describe a small project where you worked on {competency}.",
+            f"Can you share one practical example of {competency}?",
+            f"Which part of {competency} do you find easiest to explain?",
+            f"Give me one example of how you have used {competency}.",
         )
         for candidate in simple_questions:
             if not any(questions_similar(candidate, old) for old in previous):
@@ -186,11 +355,11 @@ def fallback_question(
         template = _FALLBACK_QUESTIONS[
             (state.turn_number + offset) % len(_FALLBACK_QUESTIONS)
         ]
-        candidate = template.format(competency=competency.lower())
+        candidate = template.format(competency=competency)
         if not any(questions_similar(candidate, old) for old in previous):
             return candidate
     return (
-        f"What is one different example of {competency.lower()} from your work?"
+        f"What is one different example of {competency} from your work?"
     )
 
 
@@ -207,12 +376,18 @@ def apply_rules(
     """
     notes: list[str] = []
     valid = _valid_competencies(state)
-    no_answer = is_no_answer(answer)
+    meaningless = is_meaningless(answer)
+    declined = is_declined(answer)
+    no_answer = meaningless or declined
     result.ended_early = False
 
     # 1. Non-answers outrank the model's own off-topic label. "d" is not a
-    #    tangent; it is an absence of evidence.
+    #    tangent; it is an absence of evidence. An honest pass (a skip or a
+    #    typed "I don't know") is also absence of evidence, but it is recorded
+    #    as *skipped* so it never counts toward the early end.
     result.no_answer = no_answer
+    if declined:
+        result.skipped = True
     if no_answer:
         if result.off_topic:
             notes.append("model called a non-answer off-topic; reclassified as no_answer")
@@ -240,9 +415,37 @@ def apply_rules(
             notes.append(note)
     competency = result.evaluation.competency
 
+    current_turn = TurnLogEntry(
+        turn_number=state.turn_number,
+        competency=competency,
+        question=state.current_question,
+        answer=answer or "",
+        score=result.evaluation.score,
+        decision=result.decision,
+        off_topic=result.off_topic,
+        no_answer=result.no_answer,
+        skipped=result.skipped,
+        why_note=result.why_note,
+        strengths=result.evaluation.strengths,
+        gaps=result.evaluation.gaps,
+    )
+    evidence_competencies = state.scored_competencies()
+    if is_evidence(current_turn):
+        evidence_competencies.add(competency)
+    unassessed_excl = [
+        c.name
+        for c in state.session.competencies
+        if c.name not in evidence_competencies and c.name != competency
+    ]
     untouched_excl = [
         c for c in state.untouched_competencies() if c != competency
     ]
+    # Ask never-seen competencies first, then revisit topics that still have no
+    # assessable answer (including topics answered with junk or skipped).
+    revisit_excl = [
+        c for c in state.unassessed_competencies() if c != competency
+    ]
+    pending = untouched_excl or revisit_excl
 
     # 3. Off-topic answers are always a redirect and score 1.
     if result.off_topic:
@@ -258,9 +461,9 @@ def apply_rules(
     remaining_after = effective_max - answered_after
 
     # 4. Follow-up cap: probes *and* redirects count. Lower the cap to two
-    #    while competencies are still untouched so a loop cannot starve them.
+    #    while competencies still lack evidence so a loop cannot starve them.
     if not result.interview_complete:
-        cap = 2 if untouched_excl else settings.max_probes_per_competency
+        cap = 2 if unassessed_excl else settings.max_probes_per_competency
         if (
             result.decision in (Decision.probe, Decision.redirect)
             and state.followups_on(competency) >= cap
@@ -275,35 +478,34 @@ def apply_rules(
 
     # 5. "I don't know" should move on, not invite the same question again.
     if no_answer and not result.interview_complete:
-        if untouched_excl:
+        if pending:
             result.decision = Decision.advance
-            notes.append("non-answer moved to an untouched competency")
+            notes.append("non-answer moved to an unanswered competency")
         elif result.decision == Decision.redirect:
             result.decision = Decision.probe
 
-    # 6. Coverage reservation: when only enough turns remain to touch each
-    #    untouched competency once, advance now. This is what guarantees that
-    #    five competencies are all asked within ten turns.
-    no_answers_after = state.consecutive_no_answers + (1 if no_answer else 0)
+    # 6. Coverage reservation: when only enough turns remain to give each
+    #    unassessed competency another chance, advance now.
+    no_answers_after = state.consecutive_no_answers + (1 if meaningless else 0)
     early_end_due = no_answers_after >= settings.no_answer_limit
-    if untouched_excl and not early_end_due:
+    if pending and not early_end_due:
         if result.interview_complete:
             result.interview_complete = False
             result.decision = Decision.advance
             notes.append(
-                f"blocked completion; competencies still uncovered: {untouched_excl}"
+                f"blocked completion; competencies still unanswered: {pending}"
             )
-        if remaining_after <= len(untouched_excl):
+        if unassessed_excl and remaining_after <= len(unassessed_excl):
             if result.decision != Decision.advance:
                 result.decision = Decision.advance
                 notes.append(
                     "coverage reservation: forced advance so every competency is asked"
                 )
 
-    # 7. An "advance" with no untouched competency is really an escalation.
-    if result.decision == Decision.advance and not untouched_excl and not result.interview_complete:
+    # 7. An "advance" with nothing left to cover is really an escalation.
+    if result.decision == Decision.advance and not pending and not result.interview_complete:
         result.decision = Decision.escalate
-        notes.append("advance requested with no untouched competencies; forced escalate")
+        notes.append("advance requested with nothing left to cover; forced escalate")
 
     # 8. Never end before the minimum number of turns.
     if result.interview_complete and answered_after < settings.min_turns:
@@ -323,14 +525,16 @@ def apply_rules(
         result.decision = Decision.advance
         notes.append("extended turn budget to cover remaining competencies")
 
-    # 10. Early end: three non-answers in a row end the interview with an
-    #     inconclusive report instead of asking ten times.
+    # 10. Early end: three *meaningless* replies in a row end the interview
+    #     with an inconclusive report. Honest passes (skips, "I don't know")
+    #     are excluded from the counter and never end an interview.
     if early_end_due:
         result.interview_complete = True
         result.ended_early = True
         result.next_question = ""
         notes.append(
-            f"{no_answers_after} consecutive non-answers; ended early as inconclusive"
+            f"{no_answers_after} consecutive meaningless answers; "
+            f"ended early as inconclusive"
         )
 
     # 11. After two scores of 1, scaffold down with a simpler question.
@@ -345,12 +549,18 @@ def apply_rules(
         simpler = True
 
     # 12. Code chooses the next competency. The model may suggest it, but the
-    #     scheduler has the final say.
+    #     scheduler has the final say. Untouched topics come first, then topics
+    #     that were only skipped.
     declared_next = result.next_competency.strip()
     if result.interview_complete:
         next_competency = ""
     elif result.decision == Decision.advance:
-        next_competency = untouched_excl[0] if untouched_excl else competency
+        if untouched_excl:
+            next_competency = untouched_excl[0]
+        elif revisit_excl:
+            next_competency = revisit_excl[0]
+        else:
+            next_competency = competency
     else:
         next_competency = competency
     if next_competency:

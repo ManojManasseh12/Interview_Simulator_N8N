@@ -67,6 +67,39 @@ def test_saving_twice_updates_turns_instead_of_duplicating(tmp_path, state):
     repo.close()
 
 
+def test_list_sessions_searches_filters_and_paginates(tmp_path, state):
+    repo = _repo(tmp_path)
+    rows = [
+        ("INT-A", "Backend Engineer", "in_progress", "Ada Lovelace"),
+        ("INT-B", "Data Engineer", "invited", "Grace Hopper"),
+        ("INT-C", "Frontend Engineer", "complete", "Linus Torvalds"),
+    ]
+    for session_id, title, status, name in rows:
+        copy = state.model_copy(deep=True)
+        copy.session.session_id = session_id
+        copy.session.job_title = title
+        copy.session.status = status
+        copy.session.candidate_name = name
+        copy.session.candidate_email = f"{name.split()[0].lower()}@example.com"
+        repo.save_state(copy)
+
+    assert {row["session_id"] for row in repo.list_sessions()} == {
+        "INT-A",
+        "INT-B",
+        "INT-C",
+    }
+    assert [row["session_id"] for row in repo.list_sessions(q="data")] == ["INT-B"]
+    assert [row["session_id"] for row in repo.list_sessions(q="hopper")] == ["INT-B"]
+    assert [
+        row["session_id"] for row in repo.list_sessions(status="complete")
+    ] == ["INT-C"]
+
+    ordered = [row["session_id"] for row in repo.list_sessions()]
+    page = repo.list_sessions(limit=1, offset=1)
+    assert [row["session_id"] for row in page] == [ordered[1]]
+    repo.close()
+
+
 def test_report_roundtrip_and_delete(tmp_path, state):
     state.completed = True
     repo = _repo(tmp_path)

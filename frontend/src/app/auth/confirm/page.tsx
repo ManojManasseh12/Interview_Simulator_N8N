@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { CuewiseLogo } from "@/components/brand-logo";
 import { getSupabase } from "@/lib/supabase";
 
 type EmailOtpType =
@@ -96,28 +97,57 @@ export default function AuthConfirmPage() {
   }, [router]);
 
   return (
-    <main className="mx-auto flex min-h-[60vh] w-full max-w-md flex-1 items-center justify-center px-6 py-16">
-      <div className="w-full rounded-2xl border border-zinc-200 bg-white p-7 text-center shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+    <main className="sig-grid flex min-h-[calc(100vh-8rem)] flex-1 items-center justify-center px-4 py-14">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_18px_60px_-30px_rgba(15,23,42,0.35)] sm:p-9 dark:border-slate-800 dark:bg-slate-950">
+        <CuewiseLogo />
+        <p className="mt-5 text-[10px] font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
+          Interviews that listen
+        </p>
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          Cuewise
+        </h1>
+        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          Adaptive Interview Simulator — a structured, adaptive technical
+          interview experience.
+        </p>
+
         {error ? (
-          <>
-            <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-              Sign-in failed
-            </h1>
-            <p className="mt-2 text-sm leading-6 text-red-700 dark:text-red-300">
-              {error}
-            </p>
+          <div className="mt-6">
+            <div
+              role="alert"
+              className="rounded-xl bg-amber-50 px-4 py-3.5 dark:bg-amber-950/40"
+            >
+              <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">
+                Link expired or already used?
+              </p>
+              <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
+                {error} Return to sign-in to request a fresh link.
+              </p>
+            </div>
             <Link
               href="/"
-              className="mt-6 inline-block rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+              className="mt-4 block rounded-lg border border-slate-200 bg-white py-2.5 text-center text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              Back to sign in
+              Back to Sign In
             </Link>
-          </>
+          </div>
         ) : (
-          <>
-            <div className="mx-auto mb-4 h-9 w-9 animate-spin rounded-full border-2 border-zinc-300 border-t-zinc-900 dark:border-zinc-700 dark:border-t-zinc-100" />
-            <p className="text-sm text-zinc-600 dark:text-zinc-400">{status}</p>
-          </>
+          <div className="mt-6 rounded-xl bg-indigo-50 px-5 py-5 dark:bg-indigo-950/40">
+            <p className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-300">
+              <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-300 border-t-indigo-600 dark:border-indigo-800 dark:border-t-indigo-300" />
+              Verifying link
+            </p>
+            <h2 className="mt-2 text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+              Authenticating magic link…
+            </h2>
+            <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-300">
+              We&apos;re verifying your invitation. You&apos;ll be taken to your
+              interview when verification is complete.
+            </p>
+            <p className="sr-only" aria-live="polite">
+              {status}
+            </p>
+          </div>
         )}
       </div>
     </main>

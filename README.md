@@ -1,6 +1,6 @@
-# Adaptive Interview Simulator
+# Cuewise
 
-> "An interview that actually reacts to what you just said."
+> **Interviews that listen.** An Adaptive Interview Simulator.
 
 Most interview tools generate a fixed list of questions up front. This one runs a
 **live adaptive interview**: the AI asks a question, evaluates the candidate's
@@ -426,8 +426,9 @@ Known limitations:
 - The schema is created with SQLAlchemy `create_all`; there are no Alembic
   migrations yet, so schema changes need a reviewed migration before a live
   database is upgraded.
-- `candidate_email` is not indexed, session lists are unpaginated, and there is
-  no search or admin delete UI yet.
+- `candidate_email` is not indexed. The sessions list supports search, status
+  filtering, pagination and admin delete, but free-text search scans the recent
+  rows in Python; move it to an indexed column at larger scale.
 - There is no frontend Dockerfile and no Playwright E2E suite; browser voice
   checks are manual, and the automated Chromium run uses a synthetic mic.
 - Concurrent submissions on one session rely on last-write-wins; optimistic

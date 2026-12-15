@@ -2,6 +2,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 
 import { CandidateRedirect } from "@/components/candidate-redirect";
+import { Breadcrumb, Eyebrow } from "@/components/ui";
 import { api, type Health } from "@/lib/api";
 
 export const instant = false;
@@ -19,113 +20,159 @@ async function loadHealth(): Promise<
   }
 }
 
+const STEPS = [
+  {
+    step: "01",
+    title: "Role Brief",
+    body: "Define the role and extract weighted competencies.",
+  },
+  {
+    step: "02",
+    title: "Live Adaptive Evaluation",
+    body: "Follow-up questions respond to what the candidate says.",
+  },
+  {
+    step: "03",
+    title: "Competency Scorecard & PDF",
+    body: "Review turn-level evidence and download a report.",
+  },
+];
+
 export default async function Home() {
   await connection();
   const { health, error } = await loadHealth();
 
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-16">
+    <main className="mx-auto w-full max-w-6xl flex-1 px-6 pb-16 pt-8">
       <CandidateRedirect />
-      <section className="max-w-2xl">
-        <p className="text-sm font-medium uppercase tracking-widest text-zinc-500">
-          Next.js frontend · FastAPI backend
-        </p>
-        <h1 className="mt-4 text-4xl font-semibold tracking-tight text-zinc-900 sm:text-5xl dark:text-zinc-50">
-          Adaptive interviews that actually listen.
+      <Breadcrumb items={["Hiring workspace", "Overview"]} />
+
+      <section className="mt-5 rounded-2xl bg-slate-900 p-8 text-white sm:p-10 dark:bg-slate-950 dark:ring-1 dark:ring-slate-800">
+        <div className="flex items-start justify-between gap-4">
+          <span className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-indigo-200">
+            Cuewise · Interviews that listen
+          </span>
+          <span className="hidden font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400 sm:block">
+            Workspace / 01
+          </span>
+        </div>
+
+        <h1 className="mt-8 max-w-3xl text-4xl font-semibold leading-[1.05] tracking-tight sm:text-5xl">
+          Interviews that listen.
+          <br />
+          Better hiring decisions.
         </h1>
-        <p className="mt-5 text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-          Create a role, answer live questions, and get a scored competency
-          report. Questions adapt to each answer with probe, advance, and
-          escalate decisions.
+        <p className="mt-5 max-w-2xl text-sm leading-7 text-slate-300 sm:text-base">
+          Cuewise is an Adaptive Interview Simulator: create role-specific
+          interviews that respond to each candidate and produce evidence your
+          team can review.
         </p>
+
         <div className="mt-8 flex flex-wrap gap-3">
           <Link
             href="/interviews/new"
-            className="rounded-lg bg-zinc-900 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            className="rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100"
           >
-            Start an interview
+            Create New Interview
           </Link>
           <Link
             href="/sessions"
-            className="rounded-lg border border-zinc-300 px-5 py-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            className="rounded-lg bg-indigo-100 px-5 py-2.5 text-sm font-semibold text-indigo-700 transition-colors hover:bg-indigo-200"
           >
-            View sessions
+            View All Sessions
           </Link>
           <a
             href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000"}/docs`}
             target="_blank"
             rel="noreferrer"
-            className="rounded-lg border border-zinc-300 px-5 py-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:bg-white/10"
           >
             API docs
           </a>
         </div>
       </section>
 
-      <section className="mt-14 grid gap-4 sm:grid-cols-3">
-        <StatusCard
-          title="Backend"
-          value={health ? "Online" : "Unavailable"}
-          tone={health ? "ok" : "error"}
-          detail={health ? health.service : (error ?? "No response")}
-        />
-        <StatusCard
-          title="Database"
-          value={health ? health.database : "—"}
-          tone="neutral"
-          detail={health ? `Auth ${health.auth ?? (health.auth_disabled ? "disabled" : "enabled")}` : "No response"}
-        />
-        <StatusCard
-          title="Interview rules"
-          value={health ? `${health.rules.min_turns}–${health.rules.max_turns} turns` : "—"}
-          tone="neutral"
-          detail={
-            health
-              ? `${health.rules.max_probes_per_competency} probes per competency`
-              : "No response"
-          }
-        />
+      <section className="mt-10">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            System readiness
+          </h2>
+          <span
+            className={`inline-flex items-center gap-2 text-xs font-semibold ${
+              health
+                ? "text-emerald-700 dark:text-emerald-400"
+                : "text-red-700 dark:text-red-400"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                health ? "bg-emerald-500" : "bg-red-500"
+              }`}
+            />
+            {health ? "Operational" : "Offline"}
+          </span>
+        </div>
+
+        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <ReadinessCard
+            label="API status"
+            value={health ? "Online" : "Unavailable"}
+            detail={health ? health.service : (error ?? "No response")}
+            bad={!health}
+          />
+          <ReadinessCard
+            label="Storage backend"
+            value={health ? health.database : "—"}
+            detail={
+              health
+                ? `Auth ${health.auth ?? (health.auth_disabled ? "disabled" : "enabled")}`
+                : "No response"
+            }
+          />
+          <ReadinessCard
+            label="Interview rules"
+            value={
+              health
+                ? `${health.rules.min_turns}–${health.rules.max_turns} turns`
+                : "—"
+            }
+            detail={
+              health
+                ? `Max ${health.rules.max_probes_per_competency} probes per competency`
+                : "No response"
+            }
+          />
+        </div>
+
+        {!health && (
+          <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+            Start the backend with{" "}
+            <code className="font-mono text-xs">
+              cd backend &amp;&amp; ../.venv/bin/python -m uvicorn
+              app.api.main:create_app --factory --port 8000
+            </code>{" "}
+            and refresh this page.
+          </p>
+        )}
       </section>
 
-      {!health && (
-        <p className="mt-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-          Start the backend with{" "}
-          <code className="font-mono">cd backend &amp;&amp; ../.venv/bin/python -m uvicorn app.api.main:create_app --factory --port 8000</code>{" "}
-          and refresh this page.
-        </p>
-      )}
-
-      <section className="mt-16">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-500">
-          How it works
+      <section className="mt-12">
+        <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+          How Cuewise Works
         </h2>
         <ol className="mt-4 grid gap-4 sm:grid-cols-3">
-          {[
-            {
-              step: "01",
-              title: "Create a role",
-              body: "Submit a job title, description, and seniority. Claude extracts weighted competencies.",
-            },
-            {
-              step: "02",
-              title: "Answer adaptively",
-              body: "Every answer is scored and classified as probe, advance, escalate, or redirect.",
-            },
-            {
-              step: "03",
-              title: "Read the report",
-              body: "A scored competency report explains the hire decision and is downloadable as PDF.",
-            },
-          ].map((item) => (
+          {STEPS.map((item) => (
             <li
               key={item.step}
-              className="rounded-xl border border-zinc-200 p-5 dark:border-zinc-800"
+              className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950"
             >
-              <span className="font-mono text-xs text-zinc-400">{item.step}</span>
-              <h3 className="mt-2 font-medium text-zinc-900 dark:text-zinc-100">
+              <Eyebrow>
+                {item.step} / Process
+              </Eyebrow>
+              <h3 className="mt-2 font-semibold text-slate-900 dark:text-slate-100">
                 {item.title}
               </h3>
-              <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+              <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-400">
                 {item.body}
               </p>
             </li>
@@ -136,36 +183,32 @@ export default async function Home() {
   );
 }
 
-function StatusCard({
-  title,
+function ReadinessCard({
+  label,
   value,
   detail,
-  tone,
+  bad = false,
 }: {
-  title: string;
+  label: string;
   value: string;
   detail: string;
-  tone: "ok" | "error" | "neutral";
+  bad?: boolean;
 }) {
-  const toneClass =
-    tone === "ok"
-      ? "bg-emerald-500"
-      : tone === "error"
-        ? "bg-red-500"
-        : "bg-zinc-400";
-
   return (
-    <div className="rounded-xl border border-zinc-200 p-5 dark:border-zinc-800">
-      <div className="flex items-center gap-2">
-        <span className={`h-2 w-2 rounded-full ${toneClass}`} />
-        <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-          {title}
-        </span>
-      </div>
-      <p className="mt-3 text-xl font-semibold text-zinc-900 dark:text-zinc-50">
+    <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950">
+      <Eyebrow>{label}</Eyebrow>
+      <p
+        className={`mt-3 text-2xl font-semibold tracking-tight ${
+          bad
+            ? "text-red-700 dark:text-red-400"
+            : "text-slate-900 dark:text-slate-50"
+        }`}
+      >
         {value}
       </p>
-      <p className="mt-1 break-words text-sm text-zinc-500">{detail}</p>
+      <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">
+        {detail}
+      </p>
     </div>
   );
 }

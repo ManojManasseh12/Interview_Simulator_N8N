@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     claude_api_key: str = Field(
         default="", description="Legacy alias for ANTHROPIC_API_KEY"
     )
-    anthropic_model: str = "claude-sonnet-4-20250514"
+    anthropic_model: str = "claude-sonnet-5-5"
     anthropic_fast_model: str = "claude-3-5-haiku-latest"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
@@ -145,7 +145,7 @@ class Settings(BaseSettings):
         default="sqlite", pattern="^(memory|sqlite|postgres)$"
     )
     langgraph_checkpoint_db: str = "data/checkpoints.sqlite"
-    app_title: str = "Adaptive Interview Simulator"
+    app_title: str = "Cuewise"
     log_level: str = "INFO"
 
     # ── Observability (optional) ──────────────────────────────

@@ -78,6 +78,7 @@ def make_entry(
     competency: str,
     score: int,
     decision: str = "probe",
+    no_answer: bool = False,
 ) -> TurnLogEntry:
     return TurnLogEntry(
         turn_number=turn_number,
@@ -86,5 +87,6 @@ def make_entry(
         answer=f"Answer {turn_number}.",
         score=score,
         decision=decision,
+        no_answer=no_answer,
         why_note="Because of the last answer.",
     )

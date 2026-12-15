@@ -182,13 +182,18 @@ export interface TurnLog {
   competency: string;
   question: string;
   answer: string;
-  score: number;
-  decision: Decision;
-  off_topic: boolean;
+  score?: number;
+  decision?: Decision;
+  off_topic?: boolean;
   no_answer: boolean;
-  why_note: string;
-  strengths: string;
-  gaps: string;
+  skipped: boolean;
+  why_note?: string;
+  strengths?: string;
+  gaps?: string;
+}
+
+export function isEvidence(turn: Pick<TurnLog, "skipped" | "no_answer">): boolean {
+  return !turn.skipped && !turn.no_answer;
 }
 
 export interface InterviewSession {
@@ -226,13 +231,15 @@ export interface InterviewReport {
   seniority: Seniority;
   total_turns: number;
   competencies: CompetencyScore[];
-  overall_score: number;
+  overall_score: number | null;
   summary: string;
   recommendation: Recommendation;
   strengths: string[];
   gaps: string[];
   competency_count: number;
   assessed_count: number;
+  skipped_competencies: string[];
+  no_usable_answer_competencies: string[];
   not_assessed: string[];
   ended_early: boolean;
   evidence: CompetencyEvidence[];
@@ -251,8 +258,23 @@ export const api = {
 
   me: (token?: string | null) => request<Me>("/api/me", undefined, token),
 
-  listSessions: (token?: string | null) =>
-    request<SessionSummary[]>("/api/sessions", undefined, token),
+  listSessions: (
+    token?: string | null,
+    params?: {
+      q?: string;
+      status?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ) => {
+    const search = new URLSearchParams();
+    if (params?.q) search.set("q", params.q);
+    if (params?.status) search.set("status", params.status);
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    if (params?.offset != null) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return request<SessionSummary[]>(`/api/sessions${suffix}`, undefined, token);
+  },
 
   getSession: (sessionId: string, token?: string | null) =>
     request<InterviewSession>(
