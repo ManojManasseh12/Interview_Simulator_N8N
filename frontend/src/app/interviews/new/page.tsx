@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { Breadcrumb, Eyebrow } from "@/components/ui";
@@ -48,11 +48,34 @@ const INPUT_CLASS =
   "mt-2 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-950";
 
 export default function NewInterviewPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-12">
+          <p className="text-sm text-slate-500">Loading interview brief…</p>
+        </main>
+      }
+    >
+      <NewInterviewForm />
+    </Suspense>
+  );
+}
+
+function NewInterviewForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { role, sessionId } = useAuth();
-  const [jobTitle, setJobTitle] = useState("");
-  const [jobDescription, setJobDescription] = useState("");
-  const [seniority, setSeniority] = useState<Seniority>("mid");
+  // "Invite again" reopens this form with the previous brief filled in.
+  const [jobTitle, setJobTitle] = useState(
+    () => searchParams.get("job_title") ?? "",
+  );
+  const [jobDescription, setJobDescription] = useState(
+    () => searchParams.get("job_description") ?? "",
+  );
+  const [seniority, setSeniority] = useState<Seniority>(() => {
+    const band = searchParams.get("seniority");
+    return band === "junior" || band === "senior" ? band : "mid";
+  });
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -292,7 +315,7 @@ export default function NewInterviewPage() {
             </ul>
           </section>
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-600 dark:text-slate-400">
               Note
             </p>
             <p className="mt-2">

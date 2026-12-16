@@ -44,9 +44,19 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </AuthProvider>
         </Suspense>
         <footer className="mt-auto border-t border-slate-200/80 dark:border-slate-800">
-          <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400 sm:flex-row dark:text-slate-500">
+          <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-600 sm:flex-row dark:text-slate-400">
             <span>Cuewise — Interviews that listen</span>
-            <span>Private &amp; secure by design</span>
+            <span className="flex flex-wrap items-center gap-4">
+              <a
+                href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000"}/docs`}
+                target="_blank"
+                rel="noreferrer"
+                className="transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              >
+                API docs
+              </a>
+              <span>Private &amp; secure by design</span>
+            </span>
           </div>
         </footer>
       </body>

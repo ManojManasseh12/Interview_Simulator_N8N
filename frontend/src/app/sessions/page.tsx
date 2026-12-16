@@ -4,6 +4,15 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { api, type SessionSummary } from "@/lib/api";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import {
+  candidateLabel,
+  formatScore,
+  recommendationClass,
+  recommendationLabel,
+  scoreClass,
+  turnsLabel,
+} from "@/lib/report";
 import { useAuth } from "@/components/auth-provider";
 import { Breadcrumb, Eyebrow, StatusBadge } from "@/components/ui";
 import { getAccessToken } from "@/lib/supabase";
@@ -172,7 +181,10 @@ export default function SessionsPage() {
 
       <div className="mt-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          <h1
+            tabIndex={-1}
+            className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white"
+          >
             Interview Sessions
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
@@ -299,6 +311,8 @@ export default function SessionsPage() {
                     "Seniority",
                     "Status",
                     "Turns",
+                    "Score",
+                    "Recommendation",
                     "Last updated",
                     "Actions",
                   ].map((heading) => (
@@ -334,16 +348,18 @@ export default function SessionsPage() {
                       {session.candidate_name || session.candidate_email ? (
                         <>
                           <p className="font-semibold text-slate-900 dark:text-slate-100">
-                            {session.candidate_name || "—"}
+                            {session.candidate_name || session.candidate_email}
                           </p>
-                          {session.candidate_email && (
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {session.candidate_name && session.candidate_email && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
                               {session.candidate_email}
                             </p>
                           )}
                         </>
                       ) : (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-xs italic text-slate-500 dark:text-slate-400">
+                          {candidateLabel()}
+                        </span>
                       )}
                     </td>
                     <td className="px-4 py-4">
@@ -354,11 +370,59 @@ export default function SessionsPage() {
                     <td className="px-4 py-4">
                       <StatusBadge status={session.status} />
                     </td>
-                    <td className="px-4 py-4 text-slate-600 dark:text-slate-300">
+                    <td className="px-4 py-4">
                       {session.turns > 0 ? (
-                        String(session.turns).padStart(2, "0")
+                        <div className="min-w-[92px]">
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {turnsLabel(session.turns, session.max_turns)}
+                          </p>
+                          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                            <div
+                              aria-hidden="true"
+                              className="h-1.5 rounded-full bg-indigo-500"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    (session.turns /
+                                      Math.max(1, session.max_turns ?? 10)) *
+                                      100,
+                                  ),
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
                       ) : (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Not started
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-4">
+                      {session.score !== null && session.score !== undefined ? (
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${scoreClass(session.score)}`}
+                        >
+                          {formatScore(session.score)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Not scored
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-4">
+                      {session.recommendation ? (
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${recommendationClass(session.recommendation)}`}
+                        >
+                          {recommendationLabel(session.recommendation)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          —
+                        </span>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-4 text-xs text-slate-500 dark:text-slate-400">
@@ -388,7 +452,7 @@ export default function SessionsPage() {
                             setPendingDelete(session);
                             setDeleteError(null);
                           }}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                          className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition-colors hover:border-red-300 hover:bg-red-50 dark:border-red-900/60 dark:bg-slate-900 dark:text-red-300 dark:hover:bg-red-950/40"
                         >
                           Delete
                         </button>
@@ -408,49 +472,22 @@ export default function SessionsPage() {
         </div>
       )}
 
-      {deleteError && (
-        <p
-          role="alert"
-          className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
-        >
-          Could not delete that session: {deleteError}
-        </p>
-      )}
-
       {pendingDelete && (
-        <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-5 dark:border-red-900/50 dark:bg-red-950/30">
-          <h2 className="text-lg font-semibold tracking-tight text-red-800 dark:text-red-200">
-            Delete session {pendingDelete.session_id}?
-          </h2>
-          <p className="mt-1 text-sm leading-6 text-red-700 dark:text-red-300">
-            This permanently removes{" "}
-            {pendingDelete.candidate_name ||
-              pendingDelete.candidate_email ||
-              "this candidate"}
-            &apos;s interview session, transcript, and report. This can&apos;t be
-            undone.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setPendingDelete(null)}
-              disabled={deletingId === pendingDelete.session_id}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleConfirmDelete()}
-              disabled={deletingId === pendingDelete.session_id}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {deletingId === pendingDelete.session_id
-                ? "Deleting…"
-                : "Delete Session"}
-            </button>
-          </div>
-        </div>
+        <ConfirmDeleteDialog
+          sessionId={pendingDelete.session_id}
+          candidate={
+            pendingDelete.candidate_name ||
+            pendingDelete.candidate_email ||
+            "this candidate"
+          }
+          deleting={deletingId === pendingDelete.session_id}
+          error={deleteError}
+          onCancel={() => {
+            setPendingDelete(null);
+            setDeleteError(null);
+          }}
+          onConfirm={() => void handleConfirmDelete()}
+        />
       )}
 
       {moreError && (

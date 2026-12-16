@@ -108,6 +108,9 @@ export interface SessionSummary {
   seniority: Seniority;
   status: string;
   turns: number;
+  max_turns?: number;
+  score?: number | null;
+  recommendation?: string | null;
   candidate_name?: string;
   candidate_email?: string;
   updated_at: string | null;
@@ -230,6 +233,8 @@ export interface InterviewReport {
   job_title: string;
   seniority: Seniority;
   total_turns: number;
+  candidate_name?: string;
+  interview_date?: string | null;
   competencies: CompetencyScore[];
   overall_score: number | null;
   summary: string;
@@ -242,6 +247,7 @@ export interface InterviewReport {
   no_usable_answer_competencies: string[];
   not_assessed: string[];
   ended_early: boolean;
+  ended_early_reason?: string;
   evidence: CompetencyEvidence[];
   model: string;
 }

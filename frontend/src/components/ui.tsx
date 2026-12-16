@@ -9,15 +9,15 @@ export function Breadcrumb({ items }: { items: string[] }) {
       {items.map((item, index) => (
         <span key={`${item}-${index}`} className="flex items-center gap-2">
           {index > 0 && (
-            <span className="text-slate-300 dark:text-slate-600">/</span>
+            <span className="text-slate-400 dark:text-slate-500">/</span>
           )}
           <span
             className={
               index === 0
-                ? "text-indigo-600 dark:text-indigo-400"
+                ? "text-indigo-700 dark:text-indigo-300"
                 : index === items.length - 1
-                  ? "text-slate-500 dark:text-slate-400"
-                  : "text-slate-400 dark:text-slate-500"
+                  ? "text-slate-600 dark:text-slate-300"
+                  : "text-slate-500 dark:text-slate-400"
             }
           >
             {item}
@@ -37,7 +37,7 @@ export function Eyebrow({
 }) {
   return (
     <p
-      className={`text-[10px] font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400 ${className}`}
+      className={`text-[10px] font-semibold uppercase tracking-[0.2em] text-indigo-700 dark:text-indigo-300 ${className}`}
     >
       {children}
     </p>

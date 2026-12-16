@@ -21,10 +21,19 @@ import {
   type TurnLog,
   isEvidence,
 } from "@/lib/api";
+import { getCompletionPresentation } from "@/lib/interview-completion";
 import { useAuth } from "@/components/auth-provider";
 import { QuestionToolbar } from "@/components/QuestionToolbar";
 import { VoiceAnswerInput } from "@/components/VoiceAnswerInput";
 import { Breadcrumb, Eyebrow, SoftBadge, StatusBadge } from "@/components/ui";
+import {
+  barClass,
+  formatScore,
+  recommendationClass,
+  recommendationLabel,
+  scoreClass,
+  tickClass,
+} from "@/lib/report";
 import { getAccessToken } from "@/lib/supabase";
 import { VOICE_ENABLED, useVoice } from "@/lib/use-voice";
 
@@ -46,47 +55,8 @@ const DECISION_CLASSES: Record<Decision, string> = {
     "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-600/10 dark:bg-slate-800 dark:text-slate-300",
 };
 
-const RECOMMENDATION_CLASSES: Record<string, string> = {
-  "strong-hire": "bg-emerald-600 text-white",
-  hire: "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-950/40 dark:text-emerald-300",
-  maybe:
-    "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/10 dark:bg-amber-950/40 dark:text-amber-300",
-  "no-hire":
-    "bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/10 dark:bg-red-950/40 dark:text-red-300",
-  inconclusive:
-    "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-600/10 dark:bg-slate-800 dark:text-slate-200",
-};
-
 const INPUT_CLASS =
   "mt-2 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-950";
-
-const RECOMMENDATION_LABELS: Record<string, string> = {
-  "strong-hire": "Strong hire",
-  hire: "Hire",
-  maybe: "Maybe",
-  "no-hire": "No hire",
-  inconclusive: "Inconclusive",
-};
-
-function recommendationLabel(value: string): string {
-  return RECOMMENDATION_LABELS[value] ?? value.replace("-", " ");
-}
-
-function scoreClass(score: number): string {
-  if (score >= 4) {
-    return "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-950/40 dark:text-emerald-300";
-  }
-  if (score === 3) {
-    return "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/10 dark:bg-amber-950/40 dark:text-amber-300";
-  }
-  return "bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/10 dark:bg-red-950/40 dark:text-red-300";
-}
-
-function barClass(score: number): string {
-  if (score >= 4) return "bg-emerald-500";
-  if (score === 3) return "bg-amber-500";
-  return "bg-red-500";
-}
 
 function friendlyMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
@@ -427,11 +397,6 @@ export default function InterviewPage() {
               <span className="capitalize">{session.session.seniority}</span>
             </SoftBadge>
             <StatusBadge status={session.session.status} />
-            {!invited && !session.completed && (
-              <SoftBadge tone="indigo">
-                Turn {turnNumber} of about {totalTurns}
-              </SoftBadge>
-            )}
             {!invited && (
               <SoftBadge tone={canSeeScores ? "sky" : "slate"}>
                 {canSeeScores ? "Reviewer mode" : "Candidate mode"}
@@ -494,6 +459,7 @@ export default function InterviewPage() {
             downloading={downloading}
             canManage={canManage}
             status={session.session.status}
+            jobDescription={session.session.job_description}
             history={session.history}
             onDownload={() => void downloadPdf()}
             onRetry={() => void loadReport(sessionId)}
@@ -548,7 +514,7 @@ export default function InterviewPage() {
 
             {lastTurn && <TurnFeedback turn={lastTurn} showScores={canSeeScores} />}
 
-            <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
+            <section className="mt-6 rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm ring-1 ring-indigo-100 dark:border-indigo-900/60 dark:bg-slate-950 dark:ring-indigo-950/60">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Eyebrow>
                   Question {turnNumber}
@@ -563,7 +529,7 @@ export default function InterviewPage() {
                   voice={voice}
                 />
               </div>
-              <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-slate-900 dark:text-slate-50">
+              <p className="mt-3 whitespace-pre-wrap text-xl font-medium leading-9 text-slate-900 dark:text-slate-50">
                 {session.current_question}
               </p>
 
@@ -600,8 +566,8 @@ export default function InterviewPage() {
                     {!submitting &&
                       answer.trim().length > 0 &&
                       answer.trim().length < 40 && (
-                        <span className="ml-2 text-amber-600 dark:text-amber-400">
-                          Add a little more detail for a better score.
+                        <span className="ml-2 text-amber-700 dark:text-amber-300">
+                          Add a little more detail for a stronger answer.
                         </span>
                       )}
                   </span>
@@ -960,6 +926,16 @@ function TurnFeedback({
         )}
       </div>
 
+      {!showScores && (
+        <p className="mt-3 text-sm leading-6 text-slate-700 dark:text-slate-300">
+          {turn.skipped
+            ? "You skipped this question. The interviewer will move on to the next topic."
+            : turn.no_answer
+              ? "We didn't catch a usable answer, so the interviewer will move on."
+              : "Answer recorded. The interviewer will use it to choose the next question."}
+        </p>
+      )}
+
       {showScores && isEvidence(turn) && turn.why_note && (
         <p className="mt-3 text-sm leading-6 text-slate-700 dark:text-slate-300">
           {turn.why_note}
@@ -1080,9 +1056,28 @@ function TurnHistory({
 }
 
 function CandidateCompletePanel({ endedEarly }: { endedEarly: boolean }) {
+  const tone = endedEarly
+    ? {
+        container:
+          "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40",
+        icon: "bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300",
+        heading: "text-amber-900 dark:text-amber-100",
+        body: "text-amber-800 dark:text-amber-200",
+      }
+    : {
+        container:
+          "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40",
+        icon:
+          "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300",
+        heading: "text-emerald-900 dark:text-emerald-100",
+        body: "text-emerald-800 dark:text-emerald-200",
+      };
+
   return (
-    <section className="mx-auto mt-8 max-w-3xl rounded-2xl border border-emerald-200 bg-emerald-50 px-6 py-8 text-center dark:border-emerald-900/60 dark:bg-emerald-950/40">
-      <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">
+    <section
+      className={`mx-auto mt-8 max-w-3xl rounded-2xl border px-6 py-8 text-center ${tone.container}`}
+    >
+      <span className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${tone.icon}`}>
         <svg
           viewBox="0 0 20 20"
           className="h-6 w-6"
@@ -1093,13 +1088,20 @@ function CandidateCompletePanel({ endedEarly }: { endedEarly: boolean }) {
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <path d="m4.5 10.5 3.5 3.5 7.5-8" />
+          {endedEarly ? (
+            <>
+              <circle cx="10" cy="10" r="7.5" />
+              <path d="M10 6v4m0 3h.01" />
+            </>
+          ) : (
+            <path d="m4.5 10.5 3.5 3.5 7.5-8" />
+          )}
         </svg>
       </span>
-      <h2 className="mt-4 text-xl font-semibold tracking-tight text-emerald-900 dark:text-emerald-100">
+      <h2 className={`mt-4 text-xl font-semibold tracking-tight ${tone.heading}`}>
         {endedEarly ? "Interview ended early" : "Interview complete"}
       </h2>
-      <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-emerald-800 dark:text-emerald-200">
+      <p className={`mx-auto mt-2 max-w-lg text-sm leading-6 ${tone.body}`}>
         Thanks for your time. Your answers have been saved and the hiring team
         will review them. Scores and decisions are shown to the reviewer, not in
         candidate mode.
@@ -1132,8 +1134,8 @@ function ScoreBars({ report }: { report: InterviewReport }) {
                   weight {score.weight}
                 </span>
               </span>
-              <span className="text-xs text-slate-500">
-                {score.average.toFixed(1)}/5 · {score.turns} turn
+              <span className={`text-xs font-semibold ${tickClass(score.average)}`}>
+                {formatScore(score.average)}/5 · {score.turns} turn
                 {score.turns === 1 ? "" : "s"}
               </span>
             </div>
@@ -1142,6 +1144,21 @@ function ScoreBars({ report }: { report: InterviewReport }) {
                 className={`h-2 rounded-full ${barClass(score.average)}`}
                 style={{ width: `${(score.average / 5) * 100}%` }}
               />
+            </div>
+            <div
+              aria-hidden="true"
+              className="mt-1 flex justify-between px-0.5 text-[10px] font-semibold"
+            >
+              {[1, 2, 3, 4, 5].map((tick) => (
+                <span
+                  key={tick}
+                  className={`${tickClass(tick)} ${
+                    tick <= score.average ? "" : "opacity-25"
+                  }`}
+                >
+                  {tick}
+                </span>
+              ))}
             </div>
             {quote && (
               <blockquote className="mt-2 border-l-2 border-indigo-200 pl-3 text-xs leading-5 text-slate-500 dark:border-indigo-900 dark:text-slate-400">
@@ -1192,6 +1209,7 @@ function CompletedPanel({
   downloading,
   canManage,
   status,
+  jobDescription,
   history,
   onDownload,
   onRetry,
@@ -1201,57 +1219,71 @@ function CompletedPanel({
   downloading: boolean;
   canManage: boolean;
   status: string;
+  jobDescription: string;
   history: TurnLog[];
   onDownload: () => void;
   onRetry: () => void;
 }) {
   const [tab, setTab] = useState<"report" | "transcript">("report");
   const endedEarly = status === "ended_early";
+  const inconclusive = Boolean(
+    report &&
+      (report.overall_score === null ||
+        report.recommendation === "inconclusive"),
+  );
+  const presentation = getCompletionPresentation({
+    report,
+    reportError,
+    endedEarly,
+  });
+  const toneClasses = {
+    amber: {
+      container:
+        "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40",
+      eyebrow: "text-amber-700 dark:text-amber-400",
+      heading: "text-amber-900 dark:text-amber-100",
+      description: "text-amber-800 dark:text-amber-200",
+    },
+    green: {
+      container:
+        "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40",
+      eyebrow: "text-emerald-700 dark:text-emerald-400",
+      heading: "text-emerald-900 dark:text-emerald-100",
+      description: "text-emerald-800 dark:text-emerald-200",
+    },
+    red: {
+      container:
+        "border-red-200 bg-red-50 dark:border-red-900/60 dark:bg-red-950/40",
+      eyebrow: "text-red-700 dark:text-red-400",
+      heading: "text-red-900 dark:text-red-100",
+      description: "text-red-800 dark:text-red-200",
+    },
+    slate: {
+      container:
+        "border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60",
+      eyebrow: "text-slate-600 dark:text-slate-400",
+      heading: "text-slate-900 dark:text-slate-100",
+      description: "text-slate-700 dark:text-slate-300",
+    },
+  }[presentation.tone];
 
   return (
     <>
       <section
+        role="status"
+        aria-live="polite"
         className={`mt-6 rounded-2xl border px-6 py-5 ${
-          endedEarly
-            ? "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40"
-            : "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40"
+          toneClasses.container
         }`}
       >
-        <p
-          className={`text-[10px] font-semibold uppercase tracking-[0.2em] ${
-            endedEarly
-              ? "text-amber-700 dark:text-amber-400"
-              : "text-emerald-700 dark:text-emerald-400"
-          }`}
-        >
-          {endedEarly ? "Ended early" : "Complete"}
+        <p className={`text-[10px] font-semibold uppercase tracking-[0.2em] ${toneClasses.eyebrow}`}>
+          {presentation.eyebrow}
         </p>
-        <h2
-          className={`mt-1 text-xl font-semibold tracking-tight ${
-            endedEarly
-              ? "text-amber-900 dark:text-amber-100"
-              : "text-emerald-900 dark:text-emerald-100"
-          }`}
-        >
-          {endedEarly ? "Interview ended early" : "Interview complete"}
+        <h2 className={`mt-1 text-xl font-semibold tracking-tight ${toneClasses.heading}`}>
+          {presentation.heading}
         </h2>
-        <p
-          className={`mt-1 text-sm ${
-            endedEarly
-              ? "text-amber-800 dark:text-amber-200"
-              : "text-emerald-800 dark:text-emerald-200"
-          }`}
-        >
-          {report?.overall_score === null
-            ? `No assessable answers were given. Coverage: ${report.assessed_count} of ${report.competency_count} competencies assessed.`
-            : endedEarly
-            ? "The candidate gave no substantive answers, so the evidence is incomplete."
-            : report &&
-                (report.not_assessed.length > 0 ||
-                  report.skipped_competencies.length > 0 ||
-                  report.no_usable_answer_competencies.length > 0)
-              ? `${report.assessed_count} of ${report.competency_count} competencies were assessed. Skipped, unusable and uncovered areas are labelled below.`
-              : "All competencies were assessed. Here is the scored report."}
+        <p className={`mt-1 text-sm ${toneClasses.description}`}>
+          {presentation.description}
         </p>
       </section>
 
@@ -1280,24 +1312,35 @@ function CompletedPanel({
             <div className="flex flex-wrap items-center gap-4">
               <div>
                 <Eyebrow>Overall score</Eyebrow>
-                <p className="mt-1 text-4xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                <p
+                  className={`mt-1 text-4xl font-semibold tracking-tight ${
+                    inconclusive
+                      ? "text-slate-400 dark:text-slate-500"
+                      : "text-slate-900 dark:text-white"
+                  }`}
+                >
                   {report.overall_score === null
                     ? "—"
-                    : report.overall_score.toFixed(1)}
+                    : formatScore(report.overall_score)}
                   {report.overall_score !== null && (
-                    <span className="ml-1 text-lg text-slate-400">/ 5</span>
+                    <span
+                      className={`ml-1 text-lg ${
+                        inconclusive
+                          ? "text-slate-300 dark:text-slate-600"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      / 5
+                    </span>
                   )}
                 </p>
               </div>
               <span
-                className={`rounded-full px-3 py-1.5 text-sm font-semibold ${
-                  RECOMMENDATION_CLASSES[report.recommendation] ??
-                  "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-600/10 dark:bg-slate-800 dark:text-slate-300"
-                }`}
+                className={`rounded-full px-3 py-1.5 text-sm font-semibold ${recommendationClass(
+                  report.recommendation,
+                )}`}
               >
-                {report.overall_score === null
-                  ? "Insufficient evidence"
-                  : recommendationLabel(report.recommendation)}
+                {recommendationLabel(report.recommendation)}
               </span>
             </div>
             <div className="flex gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-900">
@@ -1394,12 +1437,24 @@ function CompletedPanel({
                   {downloading ? "Preparing PDF…" : "Download PDF report"}
                 </button>
                 {canManage && (
-                  <Link
-                    href="/interviews/new"
-                    className="rounded-lg border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    Start another interview
-                  </Link>
+                  <>
+                    <Link
+                      href={`/interviews/new?${new URLSearchParams({
+                        job_title: report.job_title,
+                        job_description: jobDescription,
+                        seniority: report.seniority,
+                      }).toString()}`}
+                      className="rounded-lg border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Invite again
+                    </Link>
+                    <Link
+                      href="/interviews/new"
+                      className="rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                    >
+                      Start another interview
+                    </Link>
+                  </>
                 )}
               </div>
             </>

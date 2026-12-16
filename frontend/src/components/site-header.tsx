@@ -75,7 +75,7 @@ export function SiteHeader() {
                 <p className="max-w-[16rem] truncate text-xs font-medium text-slate-700 dark:text-slate-300">
                   {email}
                 </p>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600 dark:text-slate-400">
                   {role === "candidate" ? "Candidate" : "Hiring manager"}
                 </p>
               </div>

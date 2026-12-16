@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from app.ai.rules import apply_rules, is_declined, is_meaningless, is_no_answer
+from app.ai.rules import (
+    MAX_QUESTION_WORDS,
+    apply_rules,
+    fallback_question,
+    is_declined,
+    is_meaningless,
+    is_no_answer,
+)
 from app.ai.schemas import Competency, Decision, TurnResult
 from tests.conftest import make_entry
 
@@ -80,6 +87,16 @@ def test_advance_without_untouched_becomes_escalate(state, settings):
 def test_missing_next_question_gets_safe_fallback(state, settings):
     outcome = apply_rules(_turn(next_question=""), state, settings)
     assert outcome.result.next_question.strip()
+
+
+@pytest.mark.parametrize("competency", ["API design", "PostgreSQL performance"])
+def test_fallback_question_keeps_the_original_competency_case_and_length(
+    state, competency
+):
+    question = fallback_question(state, competency)
+
+    assert competency in question
+    assert len(question.split()) < MAX_QUESTION_WORDS
 
 
 def test_unknown_competency_is_mapped_to_a_tracked_one(state, settings):

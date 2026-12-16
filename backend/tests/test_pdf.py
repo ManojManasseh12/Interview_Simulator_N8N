@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 from app.ai.schemas import CompetencyScore, InterviewReport, TurnLogEntry
-from app.services.pdf import render_report_pdf
+from app.services.pdf import (
+    decision_label,
+    render_report_pdf,
+    seniority_label,
+    turns_label,
+)
+
+
+def test_pdf_labels_capitalise_and_pluralise():
+    assert seniority_label("senior") == "Senior"
+    assert seniority_label("MID") == "Mid"
+    assert decision_label("probe") == "Probe"
+    assert decision_label("advance") == "Advance"
+    assert turns_label(1) == "1 turn"
+    assert turns_label(4) == "4 turns"
+    assert "turn(s)" not in turns_label(4)
 
 
 def _report() -> InterviewReport:

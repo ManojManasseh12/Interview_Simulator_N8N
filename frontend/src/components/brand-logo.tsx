@@ -43,7 +43,7 @@ export function BrandLink({ sublabel }: { sublabel?: string }) {
         </span>
       </Link>
       {sublabel ? (
-        <span className="hidden truncate text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400 sm:block">
+        <span className="hidden truncate text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-600 sm:block dark:text-slate-400">
           {sublabel}
         </span>
       ) : null}

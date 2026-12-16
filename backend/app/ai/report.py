@@ -396,7 +396,7 @@ def build_report(
                 else ""
             ),
             evidence=[],
-            model=state.model_used or _model_name(settings),
+            model=state.model_used,
         )
 
     overall = overall_score(scores)

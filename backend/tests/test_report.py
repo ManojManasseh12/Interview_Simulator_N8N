@@ -9,7 +9,7 @@ from app.ai.report import (
     recommendation_from_score,
     render_report_markdown,
 )
-from app.ai.schemas import CompetencyScore
+from app.ai.schemas import CompetencyScore, InterviewReport
 from tests.conftest import make_entry
 
 
@@ -106,6 +106,7 @@ def test_skip_only_interview_builds_inconclusive_no_score_report(state, settings
     assert report.overall_score is None
     assert report.summary == "No assessable answers were given."
     assert report.assessed_count == 0
+    assert report.model == ""
     assert set(report.skipped_competencies) == {
         "API design",
         "Databases",
@@ -291,3 +292,83 @@ def test_evidence_quotes_skip_non_answers_and_pick_the_best_turn(state, settings
     assert evidence["API design"].turn_number == 2
     assert "token bucket" in evidence["API design"].quote
     assert state.history[0].answer not in [item.quote for item in report.evidence]
+
+
+def test_weak_interview_keeps_turn_level_strength_as_limited_evidence(state, settings):
+    state.history = [
+        make_entry(1, "API design", 2, "advance"),
+        make_entry(4, "Databases", 1, "advance"),
+    ]
+    state.history[1].strengths = "Named the trade-off between latency and cost."
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert any(
+        item.startswith("Limited evidence — turn 4:")
+        for item in report.strengths
+    )
+    assert "None demonstrated" not in report.strengths
+
+
+def test_gap_citations_use_singular_and_plural_turns(state, settings):
+    state.history = [
+        make_entry(1, "API design", 2, "advance"),
+        make_entry(2, "API design", 2, "advance"),
+        make_entry(4, "Databases", 1, "advance"),
+    ]
+    for entry in state.history:
+        entry.why_note = ""
+        entry.gaps = ""
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    api_gap = next(item for item in report.gaps if item.startswith("API design"))
+    database_gap = next(
+        item for item in report.gaps if item.startswith("Databases")
+    )
+    assert "turns 1, 2" in api_gap
+    assert "turn 4" in database_gap
+
+
+def test_report_scores_round_to_one_decimal_in_exported_text():
+    report = InterviewReport(
+        session_id="INT-ROUNDING",
+        job_title="Backend Engineer",
+        seniority="mid",
+        total_turns=2,
+        competencies=[
+            CompetencyScore(
+                competency="API design", average=4.26, turns=1, weight=1
+            )
+        ],
+        overall_score=3.666,
+        summary="Rounded once.",
+        recommendation="maybe",
+    )
+
+    markdown = render_report_markdown(report)
+
+    assert "3.7/5" in markdown
+    assert "| API design | 4.3 |" in markdown
+    assert "3.67" not in markdown
+
+
+def test_report_names_the_model_that_answered(state, settings):
+    state.history = [make_entry(1, "API design", 4, "advance")]
+    state.model_used = "claude-sonnet-5-5"
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert report.model == "claude-sonnet-5-5"
