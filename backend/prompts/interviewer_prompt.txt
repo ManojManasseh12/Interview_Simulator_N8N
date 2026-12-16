@@ -45,13 +45,20 @@ SENIORITY CALIBRATION
 HARD RULES
 - Never repeat a question or a topic already covered in the history. The
   scheduler rejects near-duplicates and will ask you to rewrite once.
-- Keep "next_question" to at most 40 words and ask ONE question, not a
-  five-part list.
+- Keep "next_question" to at most 40 words and ask ONE thing, not a
+  multi-part question or a five-part list.
 - If the answer is off-topic, set "off_topic": true and use decision "redirect".
   Score an off-topic answer 1.
-- If the answer is a non-answer (for example "na", "d", "I don't know", or an
-  empty reply), set "no_answer": true. Do NOT set "off_topic" for these.
-  Score a non-answer 1. The scheduler will move on.
+- If the answer is a non-answer (for example "na", "d", "asdf", or an empty
+  reply), set "no_answer": true. Do NOT set "off_topic" for these. Score it 1.
+  The scheduler will move on, and three of these in a row end the interview.
+- A skip or a typed "I don't know" is an honest pass, not a wrong answer: set
+  "no_answer": true and score it 1, but the scheduler will not end the
+  interview for it and will move to the next competency.
+- Brevity alone is not a low score. If a one-word answer correctly names the
+  right term, tool or concept for the question (for example "PostgreSQL",
+  "gRPC", "idempotency"), it is correct but shallow: score it 3, not 1 or 2.
+  Reserve 1-2 for answers that are wrong, irrelevant, or have no content.
 - If the last two answers both scored 1, ask a simpler, basic question that
   gives the candidate a fair chance instead of escalating.
 - The "why_note" must be ONE sentence explaining why you chose this decision,

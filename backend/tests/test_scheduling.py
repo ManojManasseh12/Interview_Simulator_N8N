@@ -102,6 +102,44 @@ def test_five_competencies_are_all_asked_within_ten_turns():
     engine.close()
 
 
+def test_terse_technical_answers_are_scored_not_ended_early():
+    # Regression: one-word technical answers ("Kubernetes") were treated as
+    # non-answers, forced to score 1 and could end the interview early.
+    responses = [_setup()] + [
+        _turn(
+            score=2,
+            decision="probe",
+            next_question=f"Terse follow-up number {index} on this topic?",
+        )
+        for index in range(1, 4)
+    ]
+    client = FakeClient(responses)
+    engine = InterviewEngine(
+        client=client,
+        settings=Settings(
+            _env_file=None,
+            min_turns=8,
+            max_turns=10,
+            langgraph_checkpoint_backend="memory",
+        ),
+    )
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+    for answer in ("Kubernetes", "gRPC", "Idempotency"):
+        state = engine.submit_answer(state, answer)
+
+    assert state.completed is False
+    assert state.answers_given == 3
+    assert not any(entry.no_answer for entry in state.history)
+    assert [entry.score for entry in state.history] == [2, 2, 2]
+    # The model judged every terse answer instead of the skip short-circuit.
+    assert client.responses == []
+    engine.close()
+
+
 def test_three_junk_answers_end_early_and_report_is_inconclusive():
     responses = [_setup()] + [
         _turn(score=4, decision="probe", next_question="Another question?")
@@ -119,13 +157,14 @@ def test_three_junk_answers_end_early_and_report_is_inconclusive():
         job_description="Design APIs.",
         seniority="mid",
     )
-    for answer in ("d", "na", "I don't know"):
+    for answer in ("d", "na", "asdf"):
         state = engine.submit_answer(state, answer)
 
     assert state.completed is True
     assert state.answers_given == 3
     assert state.session.status == "ended_early"
     assert all(entry.no_answer for entry in state.history)
+    assert not any(entry.skipped for entry in state.history)
     assert not any(entry.off_topic for entry in state.history)
 
     report = build_report(
@@ -134,6 +173,134 @@ def test_three_junk_answers_end_early_and_report_is_inconclusive():
     assert report.recommendation == "inconclusive"
     assert report.ended_early is True
     assert report.assessed_count < report.competency_count
+    assert report.strengths == []
+    engine.close()
+
+
+def test_explicit_skip_is_deterministic_and_does_not_call_the_model():
+    client = FakeClient([_setup(), _turn(score=5)])
+    engine = InterviewEngine(
+        client=client,
+        settings=Settings(
+            _env_file=None,
+            min_turns=8,
+            max_turns=10,
+            langgraph_checkpoint_backend="memory",
+        ),
+    )
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+    state = engine.submit_answer(state, "I don't know", skip=True)
+
+    assert len(client.responses) == 1
+    assert state.history[0].no_answer is True
+    assert state.history[0].skipped is True
+    assert state.history[0].off_topic is False
+    assert state.history[0].score == 1
+    engine.close()
+
+
+def test_three_typed_dont_know_does_not_end_the_interview():
+    # An honest pass is absence of evidence, not meaningless input.
+    responses = [_setup()] + [
+        _turn(score=4, decision="probe", next_question="Another question?")
+        for _ in range(6)
+    ]
+    engine = InterviewEngine(
+        client=FakeClient(responses),
+        settings=Settings(
+            _env_file=None,
+            min_turns=8,
+            max_turns=10,
+            langgraph_checkpoint_backend="memory",
+        ),
+    )
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+    for _ in range(3):
+        state = engine.submit_answer(state, "I don't know")
+
+    assert state.completed is False
+    assert state.session.status == "in_progress"
+    assert all(entry.skipped for entry in state.history)
+    assert state.consecutive_no_answers == 0
+    engine.close()
+
+
+def test_three_skips_then_strong_answers_finish_with_hire_or_maybe():
+    responses = [_setup()] + [
+        _turn(
+            competency="API design",
+            score=4,
+            decision="advance",
+            complete=index == 4,
+        )
+        for index in range(5)
+    ]
+    settings = Settings(
+        _env_file=None,
+        min_turns=8,
+        max_turns=10,
+        langgraph_checkpoint_backend="memory",
+    )
+    engine = InterviewEngine(client=FakeClient(responses), settings=settings)
+    state = engine.create_session(
+        job_title="Backend Engineer",
+        job_description="Design APIs.",
+        seniority="mid",
+    )
+
+    for answer in (
+        "I don't know",
+        "idk",
+        "Not sure",
+        "I would use a token bucket with Redis and per-tenant limits.",
+        "I would add indexes and inspect the query plan.",
+        "I would use logs and traces to reproduce the issue.",
+        "I would write a clear incident post-mortem.",
+        "I would add a regression test and alert.",
+    ):
+        state = engine.submit_answer(state, answer)
+        if state.completed:
+            break
+
+    report = build_report(state, client=FakeClient([]), settings=settings)
+    assert state.completed is True
+    assert state.answers_given >= 8
+    assert state.consecutive_no_answers == 0
+    assert report.recommendation in {"hire", "maybe"}
+    assert report.assessed_count == len(state.session.competencies)
+    engine.close()
+
+
+def test_duplicate_competencies_are_removed_and_turn_budget_is_at_least_ten():
+    engine = InterviewEngine(
+        client=FakeClient([]),
+        settings=Settings(_env_file=None, langgraph_checkpoint_backend="memory"),
+    )
+    competencies = engine._parse_competencies(
+        [
+            {"name": "API design", "weight": 3},
+            {"name": "api DESIGN", "weight": 1},
+            {"name": "Databases", "weight": 2},
+            {"name": "Debugging", "weight": 2},
+            {"name": "Communication", "weight": 2},
+        ]
+    )
+    assert [item.name for item in competencies] == [
+        "API design",
+        "Databases",
+        "Debugging",
+        "Communication",
+    ]
+    assert engine.settings.max_turns_for(4) == 10
+    assert engine.settings.max_turns_for(6) == 12
     engine.close()
 
 
@@ -309,4 +476,6 @@ def test_strong_run_reaches_advance_and_escalate():
     decisions = {entry.decision for entry in state.history}
     assert Decision.advance in decisions
     assert Decision.escalate in decisions
+    report = build_report(state, client=FakeClient([]), settings=engine.settings)
+    assert report.recommendation == "hire"
     engine.close()

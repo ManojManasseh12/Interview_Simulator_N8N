@@ -130,8 +130,50 @@
     }
   },
   {
+    "name": "terse_answers_are_answers",
+    "description": "Terse but real one-word answers are scored by the model and never end the interview early.",
+    "setup": {
+      "job_title": "Backend Engineer",
+      "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
+      "seniority": "mid"
+    },
+    "turns": [
+      {"competency": "API design", "score": 2, "decision": "probe", "next_question": "Which API style do you prefer and why?"},
+      {"competency": "API design", "score": 2, "decision": "probe", "next_question": "How would you version that API?"},
+      {"competency": "API design", "score": 2, "decision": "probe", "next_question": "What about failures and retries?"},
+      {"competency": "Databases", "score": 2, "decision": "probe", "next_question": "How would you index that table?"},
+      {"competency": "Databases", "score": 2, "decision": "probe", "next_question": "When would you avoid an index?"},
+      {"competency": "Databases", "score": 2, "decision": "probe", "next_question": "How would you migrate the schema?"},
+      {"competency": "Debugging", "score": 2, "decision": "probe", "next_question": "How do you reproduce a production bug?"},
+      {"competency": "Debugging", "score": 2, "decision": "probe", "next_question": "Which signals do you check first?"},
+      {"competency": "Debugging", "score": 2, "decision": "probe", "next_question": "How do you explain a delay to stakeholders?"},
+      {"competency": "Communication", "score": 2, "decision": "probe", "next_question": "", "interview_complete": true}
+    ],
+    "answers": [
+      "Kubernetes",
+      "gRPC",
+      "Idempotency",
+      "SQL",
+      "Redis",
+      "k8s",
+      "CI/CD",
+      "PostgreSQL",
+      "Sharding",
+      "Trade-offs"
+    ],
+    "expect": {
+      "completed": true,
+      "ended_early": false,
+      "min_turns": 8,
+      "all_competencies_covered": true,
+      "off_topic_turns": 0,
+      "first_score": 2,
+      "recommendation": "no-hire"
+    }
+  },
+  {
     "name": "junk_answers_end_early",
-    "description": "Three non-answers in a row end the interview early with an inconclusive report.",
+    "description": "Three meaningless replies in a row end the interview early with an inconclusive report.",
     "setup": {
       "job_title": "Backend Engineer",
       "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
@@ -142,7 +184,7 @@
       {"competency": "API design", "score": 4, "decision": "probe", "next_question": "Any concrete example?"},
       {"competency": "API design", "score": 4, "decision": "probe", "next_question": ""}
     ],
-    "answers": ["d", "na", "I don't know"],
+    "answers": ["d", "na", "asdf"],
     "expect": {
       "completed": true,
       "ended_early": true,
@@ -150,6 +192,74 @@
       "all_competencies_covered": false,
       "off_topic_turns": 0,
       "recommendation": "inconclusive"
+    }
+  },
+  {
+    "name": "skip_only",
+    "description": "An interview with only explicit skips completes without an early end or invented score.",
+    "setup": {
+      "job_title": "Backend Engineer",
+      "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
+      "seniority": "mid"
+    },
+    "turns": [],
+    "answers": [
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know",
+      "I don't know"
+    ],
+    "expect": {
+      "completed": true,
+      "ended_early": false,
+      "min_turns": 8,
+      "all_competencies_covered": true,
+      "off_topic_turns": 0,
+      "recommendation": "inconclusive",
+      "assessed_count": 0,
+      "skipped_turns": 10
+    }
+  },
+  {
+    "name": "three_skips_then_strong",
+    "description": "Three honest skips do not end the interview; the skipped topics are revisited and strong answers reach Hire.",
+    "setup": {
+      "job_title": "Backend Engineer",
+      "job_description": "Design APIs, model data in PostgreSQL, debug production incidents.",
+      "seniority": "mid"
+    },
+    "turns": [
+      {"competency": "Communication", "score": 4, "decision": "advance", "next_question": "Back to API design: how would you rate limit?"},
+      {"competency": "API design", "score": 4, "decision": "advance", "next_question": "Back to databases: how would you index this?"},
+      {"competency": "Databases", "score": 4, "decision": "advance", "next_question": "Back to debugging: how would you reproduce it?"},
+      {"competency": "Debugging", "score": 4, "decision": "escalate", "next_question": "How would you prevent the regression?"},
+      {"competency": "Debugging", "score": 5, "decision": "escalate", "next_question": "", "interview_complete": true}
+    ],
+    "answers": [
+      "I don't know",
+      "idk",
+      "Not sure",
+      "I would write a short incident note and align the team on one owner.",
+      "I would use a token bucket in Redis with per-tenant limits.",
+      "I would add a composite index and check the query plan.",
+      "I would reproduce it from logs, then bisect the last deploy.",
+      "I would add a regression test and a dashboards alert before shipping."
+    ],
+    "expect": {
+      "completed": true,
+      "ended_early": false,
+      "min_turns": 8,
+      "all_competencies_covered": true,
+      "off_topic_turns": 0,
+      "recommendation": "hire",
+      "assessed_count": 4,
+      "skipped_turns": 3
     }
   },
   {

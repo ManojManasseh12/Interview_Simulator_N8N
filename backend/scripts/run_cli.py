@@ -55,7 +55,7 @@ def _print_report(state: InterviewState, engine: InterviewEngine) -> InterviewRe
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Adaptive Interview Simulator (CLI)")
+    parser = argparse.ArgumentParser(description="Cuewise (CLI)")
     parser.add_argument("--job-title", default="", help="Job title (new interview)")
     parser.add_argument("--jd", default="", help="Job description text")
     parser.add_argument("--jd-file", default="", help="Path to a job description file")

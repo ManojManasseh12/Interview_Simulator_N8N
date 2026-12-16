@@ -159,9 +159,13 @@ public JWKS. The backend never sees passwords.
 
 ### 8.1 Create a user
 
-Supabase → **Authentication → Users → Add user**. For a quick demo, turn off
-**Confirm email** under **Authentication → Providers → Email** so sign-up
-returns a session immediately.
+Keep **Confirm email** enabled under **Authentication → Providers → Email** for
+any real or shared deployment. The backend trusts the verified email to decide
+which invited session a candidate may open; without confirmation, someone could
+sign up with another person's invited address and read that interview.
+
+For a disposable local demo only, you can turn **Confirm email** off so
+**Authentication → Users → Add user** returns a session immediately.
 
 ### 8.2 Configure the backend
 

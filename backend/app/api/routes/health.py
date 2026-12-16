@@ -40,4 +40,32 @@ def health(settings: Settings = Depends(get_app_settings)) -> dict:
             "max_turns": settings.max_turns,
             "max_probes_per_competency": settings.max_probes_per_competency,
         },
+        "voice": {
+            "stt_mode": settings.voice_stt_mode,
+            # True when a server-side provider can be used. In ``auto`` mode the
+            # browser prefers streaming, then server, then Web Speech.
+            "server_available": settings.voice_stt_mode != "browser"
+            and settings.has_stt_provider,
+            # Provider *names* only, so the consent notice can say where audio
+            # actually goes. API keys never appear here.
+            "providers": (
+                list(settings.configured_stt_providers)
+                if settings.voice_stt_mode != "browser"
+                else []
+            ),
+            "max_seconds": settings.voice_max_seconds,
+            "max_bytes": settings.voice_max_bytes,
+            # Capability only: the provider key is never included here.
+            "streaming": {
+                "enabled": settings.voice_stream_available,
+                "provider": (
+                    settings.voice_stream_provider
+                    if settings.voice_stream_available
+                    else None
+                ),
+                "sample_rate": settings.voice_stream_sample_rate,
+                "max_seconds": settings.voice_stream_max_seconds,
+                "max_frame_bytes": settings.voice_stream_max_frame_bytes,
+            },
+        },
     }

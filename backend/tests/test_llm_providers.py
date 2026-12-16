@@ -53,6 +53,33 @@ def test_falls_back_to_gemini_when_groq_fails(monkeypatch):
     assert gemini_request["json"]["systemInstruction"]["parts"][0]["text"] == "Return JSON."
 
 
+def test_permanent_provider_failure_is_disabled_for_worker_lifetime(monkeypatch):
+    settings = Settings(
+        groq_api_key="groq-test-key",
+        gemini_api_key="gemini-test-key",
+        llm_provider_order="groq,gemini",
+    )
+    requests_seen = []
+
+    def fake_post(url, **kwargs):
+        requests_seen.append(url)
+        if "groq.com" in url:
+            return FakeResponse(410, {})
+        return FakeResponse(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]},
+        )
+
+    monkeypatch.setattr("app.ai.llm.requests.post", fake_post)
+    client = LLMClient(settings)
+    messages = [{"role": "user", "content": "ping"}]
+
+    assert client.json_object(system="Return JSON.", messages=messages) == {"ok": True}
+    assert client.json_object(system="Return JSON.", messages=messages) == {"ok": True}
+    assert client._disabled_providers == {"groq"}
+    assert sum("groq.com" in url for url in requests_seen) == 1
+
+
 def test_openai_compatible_provider_sends_expected_chat_request(monkeypatch):
     settings = Settings(
         mistral_api_key="mistral-test-key",

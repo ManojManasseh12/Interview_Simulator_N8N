@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate importable n8n workflow JSON for the Adaptive Interview Simulator.
+"""Generate importable n8n workflow JSON for Cuewise.
 
 Why a generator: n8n Code nodes hold multi-line JavaScript. Building the JSON
 through Python guarantees valid escaping and keeps the two workflows in sync.
@@ -139,7 +139,7 @@ RULES
 - Return ONLY valid JSON: {"competencies":[{"name":"API design","weight":3}],"first_question":"..."}`;
 
 const anthropicBody = {
-  model: 'claude-sonnet-4-20250514',
+  model: 'claude-sonnet-5-5',
   max_tokens: 1500,
   temperature: 0.4,
   system,
@@ -219,10 +219,10 @@ def build_workflow_a() -> dict:
             2.2,
             [0, 0],
             {
-                "formTitle": "Adaptive Interview — New Role",
+                "formTitle": "Cuewise — New Role",
                 "formDescription": (
                     "Submit a job description and seniority level. "
-                    "The AI will build a live adaptive interview for this role."
+                    "Cuewise will build a live adaptive interview for this role."
                 ),
                 "formFields": {
                     "values": [
@@ -384,7 +384,7 @@ def build_workflow_a() -> dict:
     }
 
     return {
-        "name": "Adaptive Interview — Setup (Workflow A)",
+        "name": "Cuewise — Setup (Workflow A)",
         "nodes": nodes,
         "connections": connections,
         "active": False,
@@ -505,7 +505,7 @@ Return ONLY valid JSON:
 }`;
 
 const anthropicBody = {
-  model: 'claude-sonnet-4-20250514',
+  model: 'claude-sonnet-5-5',
   max_tokens: 1200,
   temperature: 0.5,
   system,
@@ -695,7 +695,7 @@ def build_workflow_b() -> dict:
     }
 
     return {
-        "name": "Adaptive Interview — Turn (Workflow B)",
+        "name": "Cuewise — Turn (Workflow B)",
         "nodes": nodes,
         "connections": connections,
         "active": False,

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { CuewiseLogo } from "@/components/brand-logo";
 import { getSupabase, sendMagicLink, signIn, signUp } from "@/lib/supabase";
 
 /**
@@ -85,76 +86,127 @@ export function AuthPanel() {
     }
   }
 
+  function switchMode(next: "signin" | "signup") {
+    setMode(next);
+    setError(null);
+    setInfo(null);
+  }
+
+  const inputClass =
+    "w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-950";
+
   return (
-    <main className="flex min-h-[70vh] flex-1 items-center justify-center px-4 py-16">
-      <div className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-7 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 dark:bg-white">
-            <svg
-              className="h-6 w-6 text-emerald-400 dark:text-emerald-600"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="m3 16 5-7 4 5 5-8 4 6" />
-            </svg>
-          </div>
-          <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-            Adaptive Interview Simulator
-          </h1>
-          <p className="mt-1 text-xs text-zinc-500">
-            {mode === "signin"
-              ? "Sign in to your workspace"
-              : "Create your workspace account"}
-          </p>
+    <main className="sig-grid flex min-h-[calc(100vh-8rem)] flex-1 items-center justify-center px-4 py-14">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_18px_60px_-30px_rgba(15,23,42,0.35)] sm:p-9 dark:border-slate-800 dark:bg-slate-950">
+        <CuewiseLogo />
+        <p className="mt-5 text-[10px] font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
+          Interviews that listen
+        </p>
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          Cuewise
+        </h1>
+        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          Adaptive Interview Simulator — a structured, adaptive technical
+          interview experience.
+        </p>
+
+        <div
+          role="tablist"
+          aria-label="Authentication mode"
+          className="mt-6 grid grid-cols-2 gap-2"
+        >
+          {(
+            [
+              ["signin", "Sign In"],
+              ["signup", "Create Account"],
+            ] as const
+          ).map(([value, label]) => {
+            const active = mode === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => switchMode(value)}
+                className={`rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${
+                  active
+                    ? "border-indigo-100 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        {mode === "signup" && (
+          <div className="mt-4 rounded-lg bg-sky-50 px-4 py-3 dark:bg-sky-950/40">
+            <p className="text-sm font-semibold text-sky-800 dark:text-sky-200">
+              We&apos;ll verify your work email
+            </p>
+            <p className="mt-0.5 text-sm text-sky-700 dark:text-sky-300">
+              Check your inbox after creating your account.
+            </p>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
             <label
               htmlFor="auth-email"
-              className="mb-1 block text-xs font-semibold text-zinc-600 dark:text-zinc-400"
+              className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-300"
             >
-              Email
+              Email address
             </label>
             <input
               id="auth-email"
               type="email"
               autoComplete="email"
+              required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              placeholder="you@company.com"
+              className={inputClass}
             />
           </div>
           <div>
             <label
               htmlFor="auth-password"
-              className="mb-1 block text-xs font-semibold text-zinc-600 dark:text-zinc-400"
+              className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-300"
             >
               Password
             </label>
             <input
               id="auth-password"
               type="password"
-              autoComplete={mode === "signin" ? "current-password" : "new-password"}
+              autoComplete={
+                mode === "signin" ? "current-password" : "new-password"
+              }
+              required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               placeholder="At least 6 characters"
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className={inputClass}
             />
+            {mode === "signup" && (
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                Use at least 6 characters.
+              </p>
+            )}
           </div>
 
           {error && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200"
+            >
               {error}
             </div>
           )}
           {info && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
               {info}
             </div>
           )}
@@ -162,27 +214,27 @@ export function AuthPanel() {
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-lg bg-zinc-900 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            className="w-full rounded-lg bg-slate-900 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
           >
             {busy
               ? "Please wait…"
               : mode === "signin"
-                ? "Sign in"
-                : "Create account"}
+                ? "Sign In to Workspace"
+                : "Create My Account"}
           </button>
         </form>
 
-        <div className="mt-4">
+        <div className="mt-5">
           <div className="relative text-center">
-            <span className="absolute inset-x-0 top-1/2 h-px bg-zinc-200 dark:bg-zinc-800" />
-            <span className="relative bg-white px-2 text-[11px] font-medium uppercase tracking-wide text-zinc-400 dark:bg-zinc-950">
+            <span className="absolute inset-x-0 top-1/2 h-px bg-slate-200 dark:bg-slate-800" />
+            <span className="relative bg-white px-2 text-[11px] font-medium uppercase tracking-wide text-slate-400 dark:bg-slate-950">
               or
             </span>
           </div>
           <button
             type="button"
             onClick={handleGoogle}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white py-2.5 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -205,31 +257,19 @@ export function AuthPanel() {
             Continue with Google
           </button>
 
-          {mode === "signin" && (
-            <button
-              type="button"
-              onClick={() => void handleMagicLink()}
-              disabled={busy}
-              className="mt-3 w-full rounded-lg border border-dashed border-zinc-300 bg-white py-2.5 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              Email me a sign-in link
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleMagicLink()}
+            disabled={busy}
+            className="mt-3 w-full rounded-lg border border-slate-200 bg-white py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            Email me a sign-in link
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setMode(mode === "signin" ? "signup" : "signin");
-            setError(null);
-            setInfo(null);
-          }}
-          className="mt-4 w-full text-center text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-300"
-        >
-          {mode === "signin"
-            ? "No account yet? Create one"
-            : "Already have an account? Sign in"}
-        </button>
+        <p className="mt-5 text-xs text-slate-500 dark:text-slate-400">
+          Invited candidate? Use the email address on your invitation.
+        </p>
       </div>
     </main>
   );

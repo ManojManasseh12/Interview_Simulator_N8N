@@ -19,9 +19,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Adaptive Interview Simulator",
+  title: "Cuewise — Interviews that listen",
   description:
-    "Create a role, run a live adaptive interview, and get a scored competency report.",
+    "Cuewise is an adaptive interview simulator: create a role, run a live interview, and get a scored competency report.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -30,11 +30,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="flex min-h-full flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50">
+      <body className="flex min-h-full flex-col bg-slate-50 text-slate-900 dark:bg-[#070d1b] dark:text-slate-100">
         <Suspense
           fallback={
             <main className="flex min-h-[60vh] flex-1 items-center justify-center">
-              <p className="text-sm text-zinc-500">Loading…</p>
+              <p className="text-sm text-slate-500">Loading…</p>
             </main>
           }
         >
@@ -43,8 +43,21 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <AuthGate>{children}</AuthGate>
           </AuthProvider>
         </Suspense>
-        <footer className="border-t border-zinc-200 px-6 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800">
-          Adaptive Interview Simulator · Next.js frontend · FastAPI backend
+        <footer className="mt-auto border-t border-slate-200/80 dark:border-slate-800">
+          <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-600 sm:flex-row dark:text-slate-400">
+            <span>Cuewise — Interviews that listen</span>
+            <span className="flex flex-wrap items-center gap-4">
+              <a
+                href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000"}/docs`}
+                target="_blank"
+                rel="noreferrer"
+                className="transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              >
+                API docs
+              </a>
+              <span>Private &amp; secure by design</span>
+            </span>
+          </div>
         </footer>
       </body>
     </html>

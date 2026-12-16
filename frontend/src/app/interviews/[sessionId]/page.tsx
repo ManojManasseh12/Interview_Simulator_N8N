@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -18,9 +19,23 @@ import {
   type InterviewReport,
   type InterviewSession,
   type TurnLog,
+  isEvidence,
 } from "@/lib/api";
+import { getCompletionPresentation } from "@/lib/interview-completion";
 import { useAuth } from "@/components/auth-provider";
+import { QuestionToolbar } from "@/components/QuestionToolbar";
+import { VoiceAnswerInput } from "@/components/VoiceAnswerInput";
+import { Breadcrumb, Eyebrow, SoftBadge, StatusBadge } from "@/components/ui";
+import {
+  barClass,
+  formatScore,
+  recommendationClass,
+  recommendationLabel,
+  scoreClass,
+  tickClass,
+} from "@/lib/report";
 import { getAccessToken } from "@/lib/supabase";
+import { VOICE_ENABLED, useVoice } from "@/lib/use-voice";
 
 const DECISION_LABELS: Record<Decision, string> = {
   probe: "Probe",
@@ -30,49 +45,18 @@ const DECISION_LABELS: Record<Decision, string> = {
 };
 
 const DECISION_CLASSES: Record<Decision, string> = {
-  probe: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
+  probe:
+    "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/10 dark:bg-amber-950/40 dark:text-amber-300",
   advance:
-    "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
-  escalate: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
-  redirect: "bg-zinc-100 text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300",
+    "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-950/40 dark:text-emerald-300",
+  escalate:
+    "bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/10 dark:bg-sky-950/40 dark:text-sky-300",
+  redirect:
+    "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-600/10 dark:bg-slate-800 dark:text-slate-300",
 };
 
-const RECOMMENDATION_CLASSES: Record<string, string> = {
-  "strong-hire": "bg-emerald-600 text-white",
-  hire: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
-  maybe: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
-  "no-hire": "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
-  inconclusive:
-    "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200",
-};
-
-const RECOMMENDATION_LABELS: Record<string, string> = {
-  "strong-hire": "Strong hire",
-  hire: "Hire",
-  maybe: "Maybe",
-  "no-hire": "No hire",
-  inconclusive: "Inconclusive",
-};
-
-function recommendationLabel(value: string): string {
-  return RECOMMENDATION_LABELS[value] ?? value.replace("-", " ");
-}
-
-function scoreClass(score: number): string {
-  if (score >= 4) {
-    return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200";
-  }
-  if (score === 3) {
-    return "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200";
-  }
-  return "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200";
-}
-
-function barClass(score: number): string {
-  if (score >= 4) return "bg-emerald-500";
-  if (score === 3) return "bg-amber-500";
-  return "bg-red-500";
-}
+const INPUT_CLASS =
+  "mt-2 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-950";
 
 function friendlyMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
@@ -87,7 +71,8 @@ export default function InterviewPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
   const { role } = useAuth();
-  const canManage = role !== "candidate";
+  // Default to the candidate-safe UI until the backend has resolved the role.
+  const canManage = role === "admin";
 
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [report, setReport] = useState<InterviewReport | null>(null);
@@ -96,11 +81,18 @@ export default function InterviewPage() {
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [failedAnswer, setFailedAnswer] = useState<string | null>(null);
+  const [failedSkip, setFailedSkip] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [reviewerView, setReviewerView] = useState(true);
+  const [autoRead, setAutoRead] = useState(false);
+  const [maxTurnsRule, setMaxTurnsRule] = useState(10);
+  // Captured once when the session loads, so invite-expiry checks never call
+  // Date.now() during render.
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  const answerRef = useRef("");
 
   const canSeeScores = canManage && reviewerView;
 
@@ -118,6 +110,23 @@ export default function InterviewPage() {
 
   useEffect(() => {
     let cancelled = false;
+    void api
+      .health()
+      .then((health) => {
+        if (!cancelled && health.rules?.max_turns > 0) {
+          setMaxTurnsRule(health.rules.max_turns);
+        }
+      })
+      .catch(() => {
+        // Keep the default turn budget when /api/health is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
 
     async function load() {
       setLoadError(null);
@@ -126,6 +135,7 @@ export default function InterviewPage() {
         const data = await api.getSession(sessionId, token);
         if (cancelled) return;
         setSession(data);
+        setLoadedAt(Date.now());
         if (!data.completed) {
           try {
             setAnswer(
@@ -137,7 +147,7 @@ export default function InterviewPage() {
             setAnswer("");
           }
         }
-        if (data.completed && role !== "candidate") void loadReport(sessionId);
+        if (data.completed && role === "admin") void loadReport(sessionId);
       } catch (err) {
         if (!cancelled) {
           setLoadError(
@@ -160,6 +170,7 @@ export default function InterviewPage() {
 
   function updateAnswer(value: string) {
     setAnswer(value);
+    answerRef.current = value;
     if (!draftKey) return;
     try {
       window.localStorage.setItem(draftKey, value);
@@ -168,16 +179,68 @@ export default function InterviewPage() {
     }
   }
 
-  async function submitAnswer(text: string) {
+  const appendTranscript = useCallback(
+    (text: string) => {
+      const base = answerRef.current.trim();
+      updateAnswer(base ? `${base} ${text}` : text);
+    },
+    // updateAnswer only depends on the current draft key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftKey],
+  );
+
+  const replaceTranscript = useCallback(
+    (text: string) => {
+      updateAnswer(text);
+    },
+    // updateAnswer only depends on the current draft key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftKey],
+  );
+
+  const getAnswerDraft = useCallback(() => answerRef.current, []);
+
+  const voice = useVoice({
+    sessionId,
+    enabled:
+      VOICE_ENABLED &&
+      Boolean(session) &&
+      !session?.completed &&
+      session?.session.status !== "invited",
+    onTranscript: appendTranscript,
+    onStreamTranscript: replaceTranscript,
+    getBaseText: getAnswerDraft,
+  });
+
+  const currentQuestion = session?.current_question ?? "";
+  const { speak: speakQuestion, muted: voiceMuted } = voice;
+
+  // Keep the ref in sync when the draft is loaded or cleared without going
+  // through updateAnswer (initial load, successful submit).
+  useEffect(() => {
+    answerRef.current = answer;
+  }, [answer]);
+
+  // Auto-read is opt-in through a click, which also satisfies the browser's
+  // user-gesture requirement for speech synthesis.
+  useEffect(() => {
+    if (!autoRead || !currentQuestion || voiceMuted) return;
+    speakQuestion(currentQuestion);
+  }, [autoRead, currentQuestion, voiceMuted, speakQuestion]);
+
+  async function submitAnswer(text: string, skip = false) {
     const trimmed = text.trim();
     if (!trimmed || submitting) return;
 
     setAnswerError(null);
     setFailedAnswer(null);
+    setFailedSkip(false);
+    voice.cancel();
+    voice.stopSpeaking();
     setSubmitting(true);
     try {
       const token = await getAccessToken();
-      const result = await api.submitAnswer(sessionId, trimmed, token);
+      const result = await api.submitAnswer(sessionId, trimmed, token, skip);
       if (draftKey) {
         try {
           window.localStorage.removeItem(draftKey);
@@ -190,6 +253,7 @@ export default function InterviewPage() {
       if (result.completed && canManage) void loadReport(sessionId);
     } catch (err) {
       setFailedAnswer(trimmed);
+      setFailedSkip(skip);
       setAnswerError(
         friendlyMessage(
           err,
@@ -255,20 +319,20 @@ export default function InterviewPage() {
 
   if (loadError) {
     return (
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
-        <p className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-12">
+        <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
           {loadError}
         </p>
-        <div className="mt-6 flex gap-3">
+        <div className="mt-6 flex flex-wrap gap-3">
           <Link
             href="/sessions"
-            className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             Back to sessions
           </Link>
           <Link
             href="/interviews/new"
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-500"
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
           >
             New interview
           </Link>
@@ -279,19 +343,31 @@ export default function InterviewPage() {
 
   if (!session) {
     return (
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-16">
-        <p className="text-sm text-zinc-500">Loading interview…</p>
+      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-12">
+        <p className="text-sm text-slate-500">Loading interview…</p>
       </main>
     );
   }
 
   const invited = session.session.status === "invited";
   const endedEarly = session.session.status === "ended_early";
+  const inviteExpiry = session.session.invite_expires_at ?? null;
+  const inviteExpiryTime = inviteExpiry
+    ? new Date(inviteExpiry).getTime()
+    : Number.NaN;
+  const inviteExpired =
+    invited &&
+    loadedAt !== null &&
+    Number.isFinite(inviteExpiryTime) &&
+    inviteExpiryTime <= loadedAt;
   const lastTurn =
     session.history.length > 0
       ? session.history[session.history.length - 1]
       : null;
-  const totalTurns = Math.max(10, 2 * session.session.competencies.length);
+  const totalTurns = Math.max(
+    maxTurnsRule,
+    2 * session.session.competencies.length,
+  );
   const turnNumber = session.history.length + 1;
   const progress = Math.min(
     100,
@@ -299,38 +375,32 @@ export default function InterviewPage() {
   );
 
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-10">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="font-mono text-xs uppercase tracking-widest text-zinc-500">
+    <main className="mx-auto w-full max-w-6xl flex-1 px-6 pb-16 pt-8">
+      <Breadcrumb
+        items={
+          canManage
+            ? ["Hiring workspace", "Interview session"]
+            : ["Candidate portal", "Your interview"]
+        }
+      />
+
+      <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
             {session.session.session_id}
           </p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
             {session.session.job_title}
           </h1>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-medium capitalize text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-              {session.session.seniority}
-            </span>
-            <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-              {invited
-                ? "Invited · not started"
-                : session.completed
-                  ? endedEarly
-                    ? "Ended early"
-                    : "Completed"
-                  : `Turn ${turnNumber} of about ${totalTurns}`}
-            </span>
+            <SoftBadge tone="slate">
+              <span className="capitalize">{session.session.seniority}</span>
+            </SoftBadge>
+            <StatusBadge status={session.session.status} />
             {!invited && (
-              <span
-                className={`rounded-full px-2.5 py-1 font-medium ${
-                  canSeeScores
-                    ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
-                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400"
-                }`}
-              >
+              <SoftBadge tone={canSeeScores ? "sky" : "slate"}>
                 {canSeeScores ? "Reviewer mode" : "Candidate mode"}
-              </span>
+              </SoftBadge>
             )}
           </div>
         </div>
@@ -339,7 +409,7 @@ export default function InterviewPage() {
             <button
               type="button"
               onClick={() => setReviewerView((value) => !value)}
-              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               {reviewerView ? "Preview candidate view" : "Switch to reviewer"}
             </button>
@@ -347,7 +417,7 @@ export default function InterviewPage() {
           {canManage && (
             <Link
               href="/sessions"
-              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               All sessions
             </Link>
@@ -357,27 +427,29 @@ export default function InterviewPage() {
 
       {invited ? (
         <div className="mx-auto max-w-3xl">
-          <section className="mt-8 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-              Competencies being assessed
-            </h2>
+          <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
+            <Eyebrow>Competencies being assessed</Eyebrow>
             <ul className="mt-3 flex flex-wrap gap-2">
               {session.session.competencies.map((competency) => (
                 <li
                   key={competency.name}
-                  className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
+                  className="rounded-full border border-slate-200 px-3 py-1 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-400"
                 >
                   {competency.name} · weight {competency.weight}
                 </li>
               ))}
             </ul>
           </section>
-          <PreInterviewForm
-            expiresAt={session.session.invite_expires_at ?? null}
-            starting={starting}
-            error={startError}
-            onSubmit={(profile) => void handleStart(profile)}
-          />
+          {inviteExpired ? (
+            <ExpiredInvitePanel expiresAt={inviteExpiry} />
+          ) : (
+            <PreInterviewForm
+              expiresAt={inviteExpiry}
+              starting={starting}
+              error={startError}
+              onSubmit={(profile) => void handleStart(profile)}
+            />
+          )}
         </div>
       ) : session.completed ? (
         canManage ? (
@@ -387,6 +459,7 @@ export default function InterviewPage() {
             downloading={downloading}
             canManage={canManage}
             status={session.session.status}
+            jobDescription={session.session.job_description}
             history={session.history}
             onDownload={() => void downloadPdf()}
             onRetry={() => void loadReport(sessionId)}
@@ -397,32 +470,41 @@ export default function InterviewPage() {
       ) : (
         <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_290px]">
           <div>
-            <section className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
+            <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
                   Turn {turnNumber} of about {totalTurns}
                 </span>
-                <span className="text-zinc-500">
+                <span className="text-slate-500">
                   {session.history.length} answered
                 </span>
               </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+              <div
+                role="progressbar"
+                aria-label="Interview progress"
+                aria-valuemin={0}
+                aria-valuemax={totalTurns}
+                aria-valuenow={session.history.length}
+                aria-valuetext={`${session.history.length} of ${totalTurns} answers complete`}
+                className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
+              >
                 <div
-                  className="h-2 rounded-full bg-emerald-500 transition-all"
+                  aria-hidden="true"
+                  className="h-2 rounded-full bg-indigo-600 transition-all"
                   style={{ width: `${progress}%` }}
                 />
               </div>
             </section>
 
             {answerError && (
-              <div className="mt-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+              <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
                 <p>{answerError}</p>
                 {failedAnswer && (
                   <button
                     type="button"
-                    onClick={() => void submitAnswer(failedAnswer)}
+                    onClick={() => void submitAnswer(failedAnswer, failedSkip)}
                     disabled={submitting}
-                    className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:hover:bg-red-900"
+                    className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:hover:bg-red-900"
                   >
                     Retry
                   </button>
@@ -432,24 +514,33 @@ export default function InterviewPage() {
 
             {lastTurn && <TurnFeedback turn={lastTurn} showScores={canSeeScores} />}
 
-            <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Question {turnNumber}
-                {session.current_competency
-                  ? ` · ${session.current_competency}`
-                  : ""}
-              </p>
-              <p className="mt-3 whitespace-pre-wrap text-lg leading-8 text-zinc-900 dark:text-zinc-50">
+            <section className="mt-6 rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm ring-1 ring-indigo-100 dark:border-indigo-900/60 dark:bg-slate-950 dark:ring-indigo-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Eyebrow>
+                  Question {turnNumber}
+                  {session.current_competency
+                    ? ` · ${session.current_competency}`
+                    : ""}
+                </Eyebrow>
+                <QuestionToolbar
+                  question={session.current_question}
+                  autoRead={autoRead}
+                  onAutoReadChange={setAutoRead}
+                  voice={voice}
+                />
+              </div>
+              <p className="mt-3 whitespace-pre-wrap text-xl font-medium leading-9 text-slate-900 dark:text-slate-50">
                 {session.current_question}
               </p>
 
               <form onSubmit={handleSubmit} className="mt-6">
                 <label
                   htmlFor="answer"
-                  className="text-sm font-medium text-zinc-900 dark:text-zinc-100"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100"
                 >
                   Your answer
                 </label>
+                <VoiceAnswerInput voice={voice} submitting={submitting} />
                 <textarea
                   id="answer"
                   value={answer}
@@ -459,39 +550,40 @@ export default function InterviewPage() {
                   maxLength={10_000}
                   required
                   disabled={submitting}
+                  readOnly={voice.recording && voice.streaming}
                   placeholder={
                     submitting
                       ? "Evaluating your answer…"
                       : "Answer as you would in a real interview. Concrete examples and trade-offs score best."
                   }
-                  className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-white px-3.5 py-3 text-sm leading-6 text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800 dark:disabled:bg-zinc-900"
+                  className="mt-2 w-full resize-y rounded-lg border border-slate-200 bg-white px-3.5 py-3 text-sm leading-6 text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-950 dark:disabled:bg-slate-900"
                 />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-xs text-zinc-500">
+                  <span className="text-xs text-slate-500">
                     {submitting
                       ? "Evaluating your answer…"
                       : `${answer.trim().length} characters · Ctrl+Enter to submit`}
                     {!submitting &&
                       answer.trim().length > 0 &&
                       answer.trim().length < 40 && (
-                        <span className="ml-2 text-amber-600 dark:text-amber-400">
-                          Add a little more detail for a better score.
+                        <span className="ml-2 text-amber-700 dark:text-amber-300">
+                          Add a little more detail for a stronger answer.
                         </span>
                       )}
                   </span>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => void submitAnswer("I don't know")}
+                      onClick={() => void submitAnswer("I don't know", true)}
                       disabled={submitting}
-                      className="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                      className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       Skip / I don&apos;t know
                     </button>
                     <button
                       type="submit"
                       disabled={submitting || !answer.trim()}
-                      className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
+                      className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
                     >
                       {submitting ? "Evaluating…" : "Submit answer"}
                     </button>
@@ -502,9 +594,7 @@ export default function InterviewPage() {
 
             {session.history.length > 1 && (
               <section className="mt-8">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                  Earlier answers
-                </h2>
+                <Eyebrow>Earlier answers</Eyebrow>
                 <div className="mt-3 space-y-2">
                   {session.history
                     .slice(0, -1)
@@ -537,19 +627,21 @@ function InterviewSidebar({
 }) {
   return (
     <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-      <section className="rounded-2xl border border-zinc-200 p-5 dark:border-zinc-800">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-          Competency checklist
-        </h2>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950">
+        <Eyebrow>Competency checklist</Eyebrow>
         <ul className="mt-3 space-y-3">
           {session.session.competencies.map((competency) => {
             const turns = session.history.filter(
               (entry) => entry.competency === competency.name,
             );
+            const evidenceTurns = turns.filter(
+              (entry): entry is TurnLog & { score: number } =>
+                isEvidence(entry) && entry.score !== undefined,
+            );
             const average =
-              turns.length > 0
-                ? turns.reduce((sum, entry) => sum + entry.score, 0) /
-                  turns.length
+              evidenceTurns.length > 0
+                ? evidenceTurns.reduce((sum, entry) => sum + entry.score, 0) /
+                  evidenceTurns.length
                 : null;
             return (
               <li key={competency.name}>
@@ -557,8 +649,8 @@ function InterviewSidebar({
                   <span
                     className={
                       turns.length > 0
-                        ? "font-medium text-zinc-800 dark:text-zinc-200"
-                        : "text-zinc-500 dark:text-zinc-400"
+                        ? "font-semibold text-slate-800 dark:text-slate-200"
+                        : "text-slate-500 dark:text-slate-400"
                     }
                   >
                     {competency.name}
@@ -570,12 +662,12 @@ function InterviewSidebar({
                       {average.toFixed(1)}
                     </span>
                   ) : (
-                    <span className="text-xs text-zinc-400">
+                    <span className="text-xs text-slate-400">
                       {turns.length > 0 ? "✓" : "—"}
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-zinc-500">
+                <p className="text-[11px] text-slate-500">
                   weight {competency.weight} · {turns.length} turn
                   {turns.length === 1 ? "" : "s"}
                 </p>
@@ -584,10 +676,8 @@ function InterviewSidebar({
           })}
         </ul>
       </section>
-      <section className="rounded-2xl border border-zinc-200 p-5 text-xs leading-5 text-zinc-500 dark:border-zinc-800">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-          How scoring works
-        </h2>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+        <Eyebrow>How scoring works</Eyebrow>
         <p className="mt-2">
           Answers are scored 1–5. Strong answers advance to a new competency,
           weak answers get one focused follow-up, and the interviewer covers
@@ -595,6 +685,41 @@ function InterviewSidebar({
         </p>
       </section>
     </aside>
+  );
+}
+
+function ExpiredInvitePanel({ expiresAt }: { expiresAt: string | null }) {
+  const label = (() => {
+    if (!expiresAt) return null;
+    const date = new Date(expiresAt);
+    return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+  })();
+
+  return (
+    <section
+      role="alert"
+      className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-6 dark:border-amber-900/60 dark:bg-amber-950/40"
+    >
+      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-700 dark:text-amber-400">
+        Invitation expired
+      </p>
+      <h2 className="mt-2 text-xl font-semibold tracking-tight text-amber-950 dark:text-amber-100">
+        This invitation can no longer be started
+      </h2>
+      <p className="mt-2 text-sm leading-6 text-amber-900 dark:text-amber-200">
+        {label
+          ? `This invite expired on ${label}.`
+          : "This invite has expired."}{" "}
+        Ask the hiring manager to send a new invitation, or open your sessions
+        page if you already started.
+      </p>
+      <Link
+        href="/sessions"
+        className="mt-5 inline-block rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-transparent dark:text-amber-100 dark:hover:bg-amber-900/50"
+      >
+        Go to my sessions
+      </Link>
+    </section>
   );
 }
 
@@ -656,25 +781,23 @@ function PreInterviewForm({
   }
 
   return (
-    <section className="mt-8 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-      <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-        Before you start
-      </p>
-      <h2 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-950">
+      <Eyebrow>Before you start</Eyebrow>
+      <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
         Tell us about your background
       </h2>
-      <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+      <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-400">
         The interviewer uses this to ask questions that fit your experience. Your
         answers are scored only on what you say in the interview.
       </p>
       {expiryLabel && (
-        <p className="mt-2 text-xs text-zinc-500">This invite expires {expiryLabel}.</p>
+        <p className="mt-2 text-xs text-slate-500">This invite expires {expiryLabel}.</p>
       )}
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-5">
         <div className="grid gap-5 sm:grid-cols-[1.4fr_0.6fr]">
           <label className="block">
-            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Current or most recent role
             </span>
             <input
@@ -684,11 +807,11 @@ function PreInterviewForm({
               maxLength={255}
               required
               placeholder="e.g. Backend Engineer"
-              className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+              className={INPUT_CLASS}
             />
           </label>
           <label className="block">
-            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Years of experience
             </span>
             <input
@@ -698,13 +821,13 @@ function PreInterviewForm({
               value={years}
               onChange={(event) => setYears(event.target.value)}
               placeholder="e.g. 5"
-              className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+              className={INPUT_CLASS}
             />
           </label>
         </div>
 
         <label className="block">
-          <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Key skills
           </span>
           <input
@@ -712,15 +835,15 @@ function PreInterviewForm({
             value={skills}
             onChange={(event) => setSkills(event.target.value)}
             placeholder="Python, Postgres, API design, incident response"
-            className="mt-2 w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+            className={INPUT_CLASS}
           />
-          <span className="mt-1 block text-xs text-zinc-500">
+          <span className="mt-1 block text-xs text-slate-500">
             Comma-separated.
           </span>
         </label>
 
         <label className="block">
-          <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Short bio or CV summary
           </span>
           <textarea
@@ -729,16 +852,16 @@ function PreInterviewForm({
             rows={5}
             maxLength={5_000}
             placeholder="What you work on, the systems you have built, and what you want to be asked about."
-            className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-white px-3.5 py-3 text-sm leading-6 text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-500 dark:focus:ring-zinc-800"
+            className={`${INPUT_CLASS} resize-y leading-6`}
           />
         </label>
 
-        <label className="flex items-start gap-3 rounded-lg border border-zinc-200 p-3 text-sm text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
+        <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
           <input
             type="checkbox"
             checked={consent}
             onChange={(event) => setConsent(event.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600"
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-400 dark:border-slate-600"
           />
           <span>
             I consent to this interview being scored and shared with the hiring
@@ -747,7 +870,7 @@ function PreInterviewForm({
         </label>
 
         {(localError || error) && (
-          <p className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
             {localError || error}
           </p>
         )}
@@ -755,7 +878,7 @@ function PreInterviewForm({
         <button
           type="submit"
           disabled={starting}
-          className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800"
+          className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 dark:disabled:bg-slate-800"
         >
           {starting ? "Preparing your questions…" : "Start the interview"}
         </button>
@@ -772,15 +895,17 @@ function TurnFeedback({
   showScores: boolean;
 }) {
   return (
-    <section className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50 p-5 dark:border-zinc-800 dark:bg-zinc-900/40">
+    <section className="mt-4 rounded-2xl border border-slate-200 bg-sky-50/60 p-5 dark:border-slate-800 dark:bg-sky-950/20">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-500">
           Feedback on your last answer
         </span>
-        <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-          {turn.competency}
-        </span>
-        {showScores && (
+        <SoftBadge tone="slate">{turn.competency}</SoftBadge>
+        {turn.skipped && <SoftBadge tone="slate">Skipped</SoftBadge>}
+        {turn.no_answer && !turn.skipped && (
+          <SoftBadge tone="slate">No usable answer</SoftBadge>
+        )}
+        {showScores && isEvidence(turn) && turn.score !== undefined && turn.decision && (
           <>
             <span
               className={`rounded-full px-2.5 py-1 text-xs font-semibold ${scoreClass(turn.score)}`}
@@ -788,17 +913,12 @@ function TurnFeedback({
               Score {turn.score}/5
             </span>
             <span
-              className={`rounded-full px-2.5 py-1 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${DECISION_CLASSES[turn.decision]}`}
             >
               {DECISION_LABELS[turn.decision]}
             </span>
-            {turn.no_answer && (
-              <span className="rounded-full bg-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                No answer
-              </span>
-            )}
             {turn.off_topic && (
-              <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-800 dark:bg-red-950 dark:text-red-200">
+              <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 ring-1 ring-inset ring-red-600/10 dark:bg-red-950/40 dark:text-red-300">
                 Off topic
               </span>
             )}
@@ -806,28 +926,42 @@ function TurnFeedback({
         )}
       </div>
 
-      <p className="mt-3 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
-        {turn.why_note}
-      </p>
+      {!showScores && (
+        <p className="mt-3 text-sm leading-6 text-slate-700 dark:text-slate-300">
+          {turn.skipped
+            ? "You skipped this question. The interviewer will move on to the next topic."
+            : turn.no_answer
+              ? "We didn't catch a usable answer, so the interviewer will move on."
+              : "Answer recorded. The interviewer will use it to choose the next question."}
+        </p>
+      )}
 
-      <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-            Strengths
-          </h3>
-          <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-            {turn.strengths || "—"}
-          </p>
+      {showScores && isEvidence(turn) && turn.why_note && (
+        <p className="mt-3 text-sm leading-6 text-slate-700 dark:text-slate-300">
+          {turn.why_note}
+        </p>
+      )}
+
+      {showScores && isEvidence(turn) && (
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div>
+            <h3 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-700 dark:text-emerald-400">
+              Strengths
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
+              {turn.strengths || "—"}
+            </p>
+          </div>
+          <div>
+            <h3 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-700 dark:text-amber-400">
+              Gaps
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
+              {turn.gaps || "—"}
+            </p>
+          </div>
         </div>
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-            Gaps
-          </h3>
-          <p className="mt-1 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-            {turn.gaps || "—"}
-          </p>
-        </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -847,15 +981,15 @@ function TurnHistory({
     turn.answer.length > 90 ? `${turn.answer.slice(0, 90).trimEnd()}…` : turn.answer;
 
   return (
-    <details className="group rounded-xl border border-zinc-200 dark:border-zinc-800">
+    <details className="group rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
       <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-4 py-3 text-sm">
-        <span className="font-mono text-xs text-zinc-400">
+        <span className="font-mono text-xs text-slate-400">
           #{turn.turn_number}
         </span>
-        <span className="font-medium text-zinc-800 dark:text-zinc-200">
+        <span className="font-semibold text-slate-800 dark:text-slate-200">
           {turn.competency}
         </span>
-        {showScores && (
+        {showScores && isEvidence(turn) && turn.score !== undefined && turn.decision && (
           <>
             <span
               className={`rounded-full px-2 py-0.5 text-xs font-semibold ${scoreClass(turn.score)}`}
@@ -863,77 +997,118 @@ function TurnHistory({
               {turn.score}/5
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-xs font-medium ${DECISION_CLASSES[turn.decision]}`}
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold ${DECISION_CLASSES[turn.decision]}`}
             >
               {DECISION_LABELS[turn.decision]}
             </span>
           </>
         )}
-        {turn.no_answer && (
-          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-500 dark:bg-zinc-900">
-            No answer
-          </span>
+        {turn.skipped && <SoftBadge tone="slate">Skipped</SoftBadge>}
+        {turn.no_answer && !turn.skipped && (
+          <SoftBadge tone="slate">No usable answer</SoftBadge>
         )}
-        <span className="ml-auto text-xs text-zinc-400 group-open:hidden">
+        <span className="ml-auto text-xs text-slate-400 group-open:hidden">
           Show
         </span>
-        <span className="ml-auto hidden text-xs text-zinc-400 group-open:inline">
+        <span className="ml-auto hidden text-xs text-slate-400 group-open:inline">
           Hide
         </span>
-        <span className="basis-full truncate pl-7 text-xs text-zinc-500">
+        <span className="basis-full truncate pl-7 text-xs text-slate-500">
           Q: {questionSnippet} · A: {answerSnippet}
         </span>
       </summary>
-      <div className="space-y-3 border-t border-zinc-200 px-4 py-4 text-sm dark:border-zinc-800">
+      <div className="space-y-3 border-t border-slate-200 px-4 py-4 text-sm dark:border-slate-800">
         <div>
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+          <h4 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
             Question
           </h4>
-          <p className="mt-1 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+          <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-300">
             {turn.question}
           </p>
         </div>
         <div>
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+          <h4 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
             Answer
           </h4>
-          <p className="mt-1 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+          <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-300">
             {turn.answer}
           </p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <p className="text-zinc-600 dark:text-zinc-400">
-            <span className="font-medium text-emerald-700 dark:text-emerald-400">
-              Strengths:{" "}
-            </span>
-            {turn.strengths || "—"}
-          </p>
-          <p className="text-zinc-600 dark:text-zinc-400">
-            <span className="font-medium text-amber-700 dark:text-amber-400">
-              Gaps:{" "}
-            </span>
-            {turn.gaps || "—"}
-          </p>
-        </div>
+        {showScores && isEvidence(turn) && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <p className="text-slate-600 dark:text-slate-400">
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                Strengths:{" "}
+              </span>
+              {turn.strengths || "—"}
+            </p>
+            <p className="text-slate-600 dark:text-slate-400">
+              <span className="font-semibold text-amber-700 dark:text-amber-400">
+                Gaps:{" "}
+              </span>
+              {turn.gaps || "—"}
+            </p>
+          </div>
+        )}
       </div>
     </details>
   );
 }
 
 function CandidateCompletePanel({ endedEarly }: { endedEarly: boolean }) {
+  const tone = endedEarly
+    ? {
+        container:
+          "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40",
+        icon: "bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300",
+        heading: "text-amber-900 dark:text-amber-100",
+        body: "text-amber-800 dark:text-amber-200",
+      }
+    : {
+        container:
+          "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40",
+        icon:
+          "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300",
+        heading: "text-emerald-900 dark:text-emerald-100",
+        body: "text-emerald-800 dark:text-emerald-200",
+      };
+
   return (
-    <section className="mx-auto mt-8 max-w-3xl rounded-2xl border border-emerald-300 bg-emerald-50 px-6 py-6 dark:border-emerald-900 dark:bg-emerald-950/50">
-      <h2 className="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
+    <section
+      className={`mx-auto mt-8 max-w-3xl rounded-2xl border px-6 py-8 text-center ${tone.container}`}
+    >
+      <span className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${tone.icon}`}>
+        <svg
+          viewBox="0 0 20 20"
+          className="h-6 w-6"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          {endedEarly ? (
+            <>
+              <circle cx="10" cy="10" r="7.5" />
+              <path d="M10 6v4m0 3h.01" />
+            </>
+          ) : (
+            <path d="m4.5 10.5 3.5 3.5 7.5-8" />
+          )}
+        </svg>
+      </span>
+      <h2 className={`mt-4 text-xl font-semibold tracking-tight ${tone.heading}`}>
         {endedEarly ? "Interview ended early" : "Interview complete"}
       </h2>
-      <p className="mt-2 text-sm leading-6 text-emerald-800 dark:text-emerald-200">
+      <p className={`mx-auto mt-2 max-w-lg text-sm leading-6 ${tone.body}`}>
         Thanks for your time. Your answers have been saved and the hiring team
         will review them. Scores and decisions are shown to the reviewer, not in
         candidate mode.
       </p>
       <Link
         href="/sessions"
-        className="mt-5 inline-block rounded-lg border border-emerald-300 px-4 py-2 text-sm font-medium text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:text-emerald-100 dark:hover:bg-emerald-900"
+        className="mt-6 inline-block rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
       >
         Back to sessions
       </Link>
@@ -953,27 +1128,42 @@ function ScoreBars({ report }: { report: InterviewReport }) {
         return (
           <div key={score.competency}>
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
                 {score.competency}
-                <span className="ml-2 text-xs font-normal text-zinc-500">
+                <span className="ml-2 text-xs font-normal text-slate-500">
                   weight {score.weight}
                 </span>
               </span>
-              <span className="text-xs text-zinc-500">
-                {score.average.toFixed(1)}/5 · {score.turns} turn
+              <span className={`text-xs font-semibold ${tickClass(score.average)}`}>
+                {formatScore(score.average)}/5 · {score.turns} turn
                 {score.turns === 1 ? "" : "s"}
               </span>
             </div>
-            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
               <div
                 className={`h-2 rounded-full ${barClass(score.average)}`}
                 style={{ width: `${(score.average / 5) * 100}%` }}
               />
             </div>
+            <div
+              aria-hidden="true"
+              className="mt-1 flex justify-between px-0.5 text-[10px] font-semibold"
+            >
+              {[1, 2, 3, 4, 5].map((tick) => (
+                <span
+                  key={tick}
+                  className={`${tickClass(tick)} ${
+                    tick <= score.average ? "" : "opacity-25"
+                  }`}
+                >
+                  {tick}
+                </span>
+              ))}
+            </div>
             {quote && (
-              <blockquote className="mt-2 border-l-2 border-zinc-200 pl-3 text-xs leading-5 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+              <blockquote className="mt-2 border-l-2 border-indigo-200 pl-3 text-xs leading-5 text-slate-500 dark:border-indigo-900 dark:text-slate-400">
                 “{quote.quote}”
-                <span className="ml-1 text-zinc-400">
+                <span className="ml-1 text-slate-400">
                   — turn {quote.turn_number}
                 </span>
               </blockquote>
@@ -983,12 +1173,30 @@ function ScoreBars({ report }: { report: InterviewReport }) {
       })}
 
       {report.not_assessed.map((name) => (
-        <div key={name} className="text-zinc-400 dark:text-zinc-500">
+        <div key={name} className="text-slate-400 dark:text-slate-500">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-medium">{name}</span>
             <span className="text-xs">Not assessed</span>
           </div>
-          <div className="mt-1.5 h-2 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700" />
+          <div className="mt-1.5 h-2 rounded-full border border-dashed border-slate-300 dark:border-slate-700" />
+        </div>
+      ))}
+      {report.skipped_competencies.map((name) => (
+        <div key={name} className="text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="font-medium">{name}</span>
+            <span className="text-xs">Skipped</span>
+          </div>
+          <div className="mt-1.5 h-2 rounded-full border border-dashed border-slate-300 dark:border-slate-700" />
+        </div>
+      ))}
+      {report.no_usable_answer_competencies.map((name) => (
+        <div key={name} className="text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="font-medium">{name}</span>
+            <span className="text-xs">No usable answer</span>
+          </div>
+          <div className="mt-1.5 h-2 rounded-full border border-dashed border-slate-300 dark:border-slate-700" />
         </div>
       ))}
     </div>
@@ -1001,6 +1209,7 @@ function CompletedPanel({
   downloading,
   canManage,
   status,
+  jobDescription,
   history,
   onDownload,
   onRetry,
@@ -1010,53 +1219,81 @@ function CompletedPanel({
   downloading: boolean;
   canManage: boolean;
   status: string;
+  jobDescription: string;
   history: TurnLog[];
   onDownload: () => void;
   onRetry: () => void;
 }) {
   const [tab, setTab] = useState<"report" | "transcript">("report");
   const endedEarly = status === "ended_early";
+  const inconclusive = Boolean(
+    report &&
+      (report.overall_score === null ||
+        report.recommendation === "inconclusive"),
+  );
+  const presentation = getCompletionPresentation({
+    report,
+    reportError,
+    endedEarly,
+  });
+  const toneClasses = {
+    amber: {
+      container:
+        "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40",
+      eyebrow: "text-amber-700 dark:text-amber-400",
+      heading: "text-amber-900 dark:text-amber-100",
+      description: "text-amber-800 dark:text-amber-200",
+    },
+    green: {
+      container:
+        "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40",
+      eyebrow: "text-emerald-700 dark:text-emerald-400",
+      heading: "text-emerald-900 dark:text-emerald-100",
+      description: "text-emerald-800 dark:text-emerald-200",
+    },
+    red: {
+      container:
+        "border-red-200 bg-red-50 dark:border-red-900/60 dark:bg-red-950/40",
+      eyebrow: "text-red-700 dark:text-red-400",
+      heading: "text-red-900 dark:text-red-100",
+      description: "text-red-800 dark:text-red-200",
+    },
+    slate: {
+      container:
+        "border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60",
+      eyebrow: "text-slate-600 dark:text-slate-400",
+      heading: "text-slate-900 dark:text-slate-100",
+      description: "text-slate-700 dark:text-slate-300",
+    },
+  }[presentation.tone];
 
   return (
     <>
       <section
-        className={`mt-8 rounded-2xl border px-6 py-5 ${
-          endedEarly
-            ? "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40"
-            : "border-emerald-300 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/50"
+        role="status"
+        aria-live="polite"
+        className={`mt-6 rounded-2xl border px-6 py-5 ${
+          toneClasses.container
         }`}
       >
-        <h2
-          className={`text-lg font-semibold ${
-            endedEarly
-              ? "text-amber-900 dark:text-amber-100"
-              : "text-emerald-900 dark:text-emerald-100"
-          }`}
-        >
-          {endedEarly ? "Interview ended early" : "Interview complete"}
+        <p className={`text-[10px] font-semibold uppercase tracking-[0.2em] ${toneClasses.eyebrow}`}>
+          {presentation.eyebrow}
+        </p>
+        <h2 className={`mt-1 text-xl font-semibold tracking-tight ${toneClasses.heading}`}>
+          {presentation.heading}
         </h2>
-        <p
-          className={`mt-1 text-sm ${
-            endedEarly
-              ? "text-amber-800 dark:text-amber-200"
-              : "text-emerald-800 dark:text-emerald-200"
-          }`}
-        >
-          {endedEarly
-            ? "The candidate gave no substantive answers, so the evidence is incomplete."
-            : report && report.not_assessed.length > 0
-              ? `${report.assessed_count} of ${report.competency_count} competencies were assessed. Uncovered areas are marked “Not assessed”.`
-              : "All competencies were assessed. Here is the scored report."}
+        <p className={`mt-1 text-sm ${toneClasses.description}`}>
+          {presentation.description}
         </p>
       </section>
 
       {reportError && (
-        <div className="mt-6 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+        <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
           <p>{reportError}</p>
           <button
             type="button"
             onClick={onRetry}
-            className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-red-100 dark:border-red-800 dark:hover:bg-red-900"
+            className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-red-100 dark:border-red-800 dark:hover:bg-red-900"
           >
             Retry
           </button>
@@ -1064,43 +1301,58 @@ function CompletedPanel({
       )}
 
       {!report && !reportError && (
-        <p className="mt-6 text-sm text-zinc-500">
+        <p className="mt-6 text-sm text-slate-500">
           Building your competency report…
         </p>
       )}
 
       {report && (
-        <section className="mt-6 rounded-2xl border border-zinc-200 p-6 dark:border-zinc-800">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-950">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-4">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                  Overall score
-                </p>
-                <p className="mt-1 text-4xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-                  {report.overall_score.toFixed(1)}
-                  <span className="ml-1 text-lg text-zinc-400">/ 5</span>
+                <Eyebrow>Overall score</Eyebrow>
+                <p
+                  className={`mt-1 text-4xl font-semibold tracking-tight ${
+                    inconclusive
+                      ? "text-slate-400 dark:text-slate-500"
+                      : "text-slate-900 dark:text-white"
+                  }`}
+                >
+                  {report.overall_score === null
+                    ? "—"
+                    : formatScore(report.overall_score)}
+                  {report.overall_score !== null && (
+                    <span
+                      className={`ml-1 text-lg ${
+                        inconclusive
+                          ? "text-slate-300 dark:text-slate-600"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      / 5
+                    </span>
+                  )}
                 </p>
               </div>
               <span
-                className={`rounded-full px-3 py-1.5 text-sm font-semibold ${
-                  RECOMMENDATION_CLASSES[report.recommendation] ??
-                  "bg-zinc-100 text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                }`}
+                className={`rounded-full px-3 py-1.5 text-sm font-semibold ${recommendationClass(
+                  report.recommendation,
+                )}`}
               >
                 {recommendationLabel(report.recommendation)}
               </span>
             </div>
-            <div className="flex gap-2 rounded-lg border border-zinc-200 p-1 dark:border-zinc-800">
+            <div className="flex gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-900">
               {(["report", "transcript"] as const).map((value) => (
                 <button
                   key={value}
                   type="button"
                   onClick={() => setTab(value)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition-colors ${
                     tab === value
-                      ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
-                      : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
+                      ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                      : "text-slate-600 hover:bg-white dark:text-slate-400 dark:hover:bg-slate-800"
                   }`}
                 >
                   {value}
@@ -1111,27 +1363,35 @@ function CompletedPanel({
 
           {tab === "report" ? (
             <>
-              <p className="mt-3 text-xs text-zinc-500">
+              <p className="mt-4 text-xs text-slate-500">
                 {report.assessed_count} of {report.competency_count} competencies
                 assessed
                 {report.not_assessed.length > 0
                   ? ` · not assessed: ${report.not_assessed.join(", ")}`
                   : ""}
-                {report.model ? ` · scored with ${report.model}` : ""}
+                {report.skipped_competencies.length > 0
+                  ? ` · skipped: ${report.skipped_competencies.join(", ")}`
+                  : ""}
+                {report.no_usable_answer_competencies.length > 0
+                  ? ` · no usable answer: ${report.no_usable_answer_competencies.join(", ")}`
+                  : ""}
+                {report.model && report.overall_score !== null
+                  ? ` · scored with ${report.model}`
+                  : ""}
               </p>
 
               <ScoreBars report={report} />
 
-              <p className="mt-6 text-sm leading-6 text-zinc-700 dark:text-zinc-300">
+              <p className="mt-6 text-sm leading-6 text-slate-700 dark:text-slate-300">
                 {report.summary}
               </p>
 
               <div className="mt-6 grid gap-5 sm:grid-cols-2">
                 <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-700 dark:text-emerald-400">
                     Strengths
                   </h3>
-                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-slate-600 dark:text-slate-400">
                     {report.strengths.length > 0 ? (
                       report.strengths.map((item) => (
                         <li key={item} className="flex gap-2">
@@ -1147,10 +1407,10 @@ function CompletedPanel({
                   </ul>
                 </div>
                 <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-700 dark:text-amber-400">
                     Gaps
                   </h3>
-                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
+                  <ul className="mt-2 space-y-1.5 text-sm leading-6 text-slate-600 dark:text-slate-400">
                     {report.gaps.length > 0 ? (
                       report.gaps.map((item) => (
                         <li key={item} className="flex gap-2">
@@ -1167,22 +1427,34 @@ function CompletedPanel({
                 </div>
               </div>
 
-              <div className="mt-8 flex flex-wrap gap-3 border-t border-zinc-200 pt-6 dark:border-zinc-800">
+              <div className="mt-8 flex flex-wrap gap-3 border-t border-slate-200 pt-6 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={onDownload}
                   disabled={downloading}
-                  className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500 dark:disabled:bg-zinc-800"
+                  className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 dark:disabled:bg-slate-800"
                 >
                   {downloading ? "Preparing PDF…" : "Download PDF report"}
                 </button>
                 {canManage && (
-                  <Link
-                    href="/interviews/new"
-                    className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                  >
-                    Start another interview
-                  </Link>
+                  <>
+                    <Link
+                      href={`/interviews/new?${new URLSearchParams({
+                        job_title: report.job_title,
+                        job_description: jobDescription,
+                        seniority: report.seniority,
+                      }).toString()}`}
+                      className="rounded-lg border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Invite again
+                    </Link>
+                    <Link
+                      href="/interviews/new"
+                      className="rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                    >
+                      Start another interview
+                    </Link>
+                  </>
                 )}
               </div>
             </>
@@ -1197,7 +1469,7 @@ function CompletedPanel({
                   />
                 ))
               ) : (
-                <p className="text-sm text-zinc-500">No transcript recorded.</p>
+                <p className="text-sm text-slate-500">No transcript recorded.</p>
               )}
             </div>
           )}

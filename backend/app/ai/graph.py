@@ -27,11 +27,14 @@ from langgraph.graph import END, START, StateGraph
 from app.ai.rules import (
     apply_rules,
     fallback_question,
+    is_declined,
+    is_meaningless,
+    question_has_multiple_questions,
     question_too_long,
     questions_similar,
     truncate_question,
 )
-from app.ai.schemas import InterviewState, TurnLogEntry, TurnResult
+from app.ai.schemas import Decision, Evaluation, InterviewState, TurnLogEntry, TurnResult
 from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -49,6 +52,7 @@ class InterviewGraphState(TypedDict, total=False):
     history: list[dict[str, Any]]
     completed: bool
     answer: str
+    skip: bool
 
     # Evaluation + rules
     result: dict[str, Any] | None
@@ -72,6 +76,7 @@ def state_payload(state: InterviewState) -> dict[str, Any]:
         "current_competency": state.current_competency,
         "history": [entry.model_dump(mode="json") for entry in state.history],
         "completed": state.completed,
+        "model_used": state.model_used,
     }
 
 
@@ -84,6 +89,7 @@ def state_from_payload(payload: dict[str, Any]) -> InterviewState:
             "current_competency": payload.get("current_competency", ""),
             "history": payload.get("history", []),
             "completed": payload.get("completed", False),
+            "model_used": payload.get("model_used", ""),
         }
     )
 
@@ -96,6 +102,7 @@ def _interview_state(payload: InterviewGraphState) -> InterviewState:
             "current_competency": payload.get("current_competency", ""),
             "history": payload.get("history", []),
             "completed": payload.get("completed", False),
+            "model_used": payload.get("model_used", ""),
         }
     )
 
@@ -105,7 +112,38 @@ def _interview_state(payload: InterviewGraphState) -> InterviewState:
 
 def evaluate_node(payload: InterviewGraphState, *, evaluate_turn) -> dict[str, Any]:
     state = _interview_state(payload)
-    result = evaluate_turn(state, payload["answer"])
+    answer = payload["answer"]
+    # Honest passes (the Skip control and typed "I don't know") short-circuit
+    # the model and are recorded as skipped: absence of evidence, never junk.
+    if payload.get("skip") or is_declined(answer):
+        result = TurnResult(
+            evaluation=Evaluation(
+                competency=state.current_competency,
+                score=1,
+                gaps="No answer provided.",
+            ),
+            decision=Decision.advance,
+            no_answer=True,
+            skipped=True,
+            why_note="The candidate chose to skip this question.",
+        )
+        return {"result": result.model_dump(mode="json")}
+    # Meaningless replies (empty, punctuation, mash) are not evidence either,
+    # but they are not skips: only these count toward the early end.
+    if is_meaningless(answer):
+        result = TurnResult(
+            evaluation=Evaluation(
+                competency=state.current_competency,
+                score=1,
+                gaps="No answer provided.",
+            ),
+            decision=Decision.advance,
+            no_answer=True,
+            skipped=False,
+            why_note="The reply contained no usable text.",
+        )
+        return {"result": result.model_dump(mode="json")}
+    result = evaluate_turn(state, answer)
     return {"result": result.model_dump(mode="json")}
 
 
@@ -184,22 +222,31 @@ def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, 
         payload.get("regenerate_question") or payload.get("simpler_question")
     )
     question = result.next_question.strip()
+    rewritten = ""
     previous = [
         state.current_question,
         *(entry.question for entry in state.history),
     ]
 
-    if needs_rewrite and callable(write_question):
+    simpler = bool(payload.get("simpler_question"))
+    if needs_rewrite and not simpler and callable(write_question):
         try:
-            question = write_question(
+            rewritten = write_question(
                 state=state,
                 competency=competency,
                 gap=result.evaluation.gaps,
                 simpler=bool(payload.get("simpler_question")),
                 previous=previous,
-            ) or question
+            ) or ""
+            if rewritten:
+                question = rewritten
         except Exception:  # noqa: BLE001 - a rewrite must never fail the turn
             logger.warning("Question regeneration failed", exc_info=True)
+
+    if simpler:
+        question = fallback_question(
+            state, competency, previous, simpler=True
+        )
 
     # Even a rewrite can come back as a repeat. Fall back to a template that
     # has not been asked, so the "never repeat a question" guarantee holds.
@@ -207,10 +254,24 @@ def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, 
         questions_similar(question, old) for old in previous if old
     ):
         logger.info("Regenerated question was still a repeat; using a fallback")
-        question = fallback_question(state, competency, previous)
+        question = fallback_question(
+            state, competency, previous, simpler=simpler
+        )
 
-    if not question or question_too_long(question):
+    if (
+        not question
+        or question_too_long(question)
+        or question_has_multiple_questions(question)
+    ):
         if not question:
+            question = fallback_question(
+                state, competency, previous, simpler=simpler
+            )
+        elif simpler:
+            question = fallback_question(
+                state, competency, previous, simpler=True
+            )
+        elif question_has_multiple_questions(question):
             question = fallback_question(state, competency, previous)
         else:
             question = truncate_question(question)
@@ -233,6 +294,7 @@ def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
         decision=result.decision,
         off_topic=result.off_topic,
         no_answer=result.no_answer,
+        skipped=result.skipped,
         why_note=result.why_note,
         strengths=result.evaluation.strengths,
         gaps=result.evaluation.gaps,

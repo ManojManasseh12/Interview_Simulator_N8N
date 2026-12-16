@@ -1,4 +1,4 @@
--- Adaptive Interview Simulator — Supabase / Postgres schema
+-- Cuewise — Supabase / Postgres schema
 -- Run once in Supabase Dashboard → SQL Editor.
 --
 -- The FastAPI backend also creates these tables automatically at startup

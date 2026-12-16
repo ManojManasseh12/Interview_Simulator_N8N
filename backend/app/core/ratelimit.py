@@ -23,16 +23,24 @@ from starlette.responses import JSONResponse
 from app.core.config import Settings, get_settings
 
 _SESSION_TURN = re.compile(r"^/api/sessions/[^/]+/answers$")
+_SESSION_START = re.compile(r"^/api/sessions/[^/]+/start$")
+_SESSION_TRANSCRIPTION = re.compile(r"^/api/sessions/[^/]+/transcribe$")
+_SESSION_VOICE_TICKET = re.compile(r"^/api/sessions/[^/]+/voice-ticket$")
 _SESSION_REPORT = re.compile(r"^/api/sessions/[^/]+/report(?:\.pdf)?$")
 
 
 def is_limited(method: str, path: str) -> bool:
-    """True for endpoints that call an LLM, build a report, or create a session."""
+    """True for endpoints that call an AI provider, build a report, or create a session."""
     if method == "OPTIONS":
         return False
     if method == "POST" and path.rstrip("/") == "/api/sessions":
         return True
-    if method == "POST" and _SESSION_TURN.match(path):
+    if method == "POST" and (
+        _SESSION_TURN.match(path)
+        or _SESSION_START.match(path)
+        or _SESSION_TRANSCRIPTION.match(path)
+        or _SESSION_VOICE_TICKET.match(path)
+    ):
         return True
     if method == "GET" and _SESSION_REPORT.match(path):
         return True

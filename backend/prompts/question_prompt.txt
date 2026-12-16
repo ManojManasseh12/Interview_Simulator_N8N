@@ -14,6 +14,7 @@ $PREVIOUS_QUESTIONS
 
 RULES
 - Ask one open-ended question, at most 40 words.
+- Ask for one thing only; do not combine separate questions or make a list.
 - It must be answerable in 2-5 minutes and let the candidate show real
   experience rather than trivia.
 - Stay strictly on the named competency.

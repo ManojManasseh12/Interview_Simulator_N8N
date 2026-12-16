@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from app.core.config import Settings, normalize_database_url
 
 
@@ -130,3 +133,50 @@ def test_auth_issuer_is_derived_from_jwks_when_url_is_missing():
         ),
     )
     assert settings.auth_issuer == "https://demo.supabase.co/auth/v1"
+
+
+def test_production_rejects_disabled_auth():
+    with pytest.raises(ValidationError, match="AUTH_DISABLED"):
+        _settings(
+            app_env="production",
+            auth_disabled=True,
+            jwt_secret="a" * 48,
+        )
+
+
+def test_production_rejects_the_default_jwt_secret():
+    with pytest.raises(ValidationError, match="JWT_SECRET"):
+        _settings(
+            app_env="production",
+            auth_disabled=False,
+        )
+
+
+def test_production_rejects_a_short_jwt_secret():
+    with pytest.raises(ValidationError, match="JWT_SECRET"):
+        _settings(
+            app_env="production",
+            auth_disabled=False,
+            jwt_secret="too-short",
+        )
+
+
+def test_production_accepts_hardened_auth():
+    settings = _settings(
+        app_env="production",
+        auth_disabled=False,
+        jwt_secret="a" * 48,
+    )
+    assert settings.is_production is True
+
+
+def test_development_keeps_local_auth_defaults():
+    settings = _settings()
+    assert settings.is_production is False
+    assert settings.auth_disabled is True
+
+
+def test_max_turns_setting_raises_the_turn_budget():
+    settings = _settings(max_turns=14)
+    assert settings.max_turns_for(4) == 14
+    assert settings.max_turns_for(8) == 16

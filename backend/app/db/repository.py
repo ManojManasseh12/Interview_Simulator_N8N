@@ -219,30 +219,77 @@ class InterviewRepository:
             return None
         return InterviewState.model_validate(row.state)
 
-    def list_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_sessions(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        q: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent sessions, optionally searched, filtered and paginated.
+
+        Free-text search spans the session id, role and candidate fields, so it
+        is applied in Python after the ordered read. Status and pagination stay
+        simple and deterministic; a very large deployment should move search to
+        an indexed column (noted in the README limitations).
+        """
+        query = select(sessions).order_by(
+            sessions.c.updated_at.desc(), sessions.c.session_id
+        )
+        if status:
+            query = query.where(sessions.c.status == status)
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                select(sessions).order_by(sessions.c.updated_at.desc()).limit(limit)
-            ).fetchall()
+            rows = connection.execute(query).fetchall()
+
+        needle = (q or "").strip().lower()
+        report_map: dict[str, dict[str, Any]] = {}
+        session_ids = [row.session_id for row in rows]
+        if session_ids:
+            with self._engine.connect() as connection:
+                report_rows = connection.execute(
+                    select(reports.c.session_id, reports.c.report).where(
+                        reports.c.session_id.in_(session_ids)
+                    )
+                ).fetchall()
+            for report_row in report_rows:
+                report_map[report_row.session_id] = report_row.report or {}
+
         summaries: list[dict[str, Any]] = []
         for row in rows:
             state = row.state or {}
             session = state.get("session", {}) if isinstance(state, dict) else {}
-            summaries.append(
-                {
-                    "session_id": row.session_id,
-                    "job_title": row.job_title,
-                    "seniority": row.seniority,
-                    "status": row.status,
-                    "turns": len(state.get("history", [])),
-                    "candidate_name": session.get("candidate_name", ""),
-                    "candidate_email": session.get("candidate_email", ""),
-                    "updated_at": row.updated_at.isoformat()
-                    if row.updated_at
-                    else None,
-                }
-            )
-        return summaries
+            report = report_map.get(row.session_id, {})
+            summary = {
+                "session_id": row.session_id,
+                "job_title": row.job_title,
+                "seniority": row.seniority,
+                "status": row.status,
+                "turns": len(state.get("history", [])),
+                "max_turns": self.settings.max_turns_for(
+                    len(session.get("competencies") or [])
+                ),
+                "score": report.get("overall_score"),
+                "recommendation": report.get("recommendation"),
+                "candidate_name": session.get("candidate_name", ""),
+                "candidate_email": session.get("candidate_email", ""),
+                "updated_at": row.updated_at.isoformat()
+                if row.updated_at
+                else None,
+            }
+            if needle:
+                haystack = " ".join(
+                    str(summary.get(key) or "")
+                    for key in (
+                        "session_id",
+                        "job_title",
+                        "candidate_name",
+                        "candidate_email",
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            summaries.append(summary)
+        return summaries[offset : offset + limit]
 
     def delete_session(self, session_id: str) -> bool:
         with self._engine.begin() as connection:

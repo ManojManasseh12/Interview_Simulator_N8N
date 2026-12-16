@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 from app.ai.schemas import CompetencyScore, InterviewReport, TurnLogEntry
-from app.services.pdf import render_report_pdf
+from app.services.pdf import (
+    decision_label,
+    render_report_pdf,
+    seniority_label,
+    turns_label,
+)
+
+
+def test_pdf_labels_capitalise_and_pluralise():
+    assert seniority_label("senior") == "Senior"
+    assert seniority_label("MID") == "Mid"
+    assert decision_label("probe") == "Probe"
+    assert decision_label("advance") == "Advance"
+    assert turns_label(1) == "1 turn"
+    assert turns_label(4) == "4 turns"
+    assert "turn(s)" not in turns_label(4)
 
 
 def _report() -> InterviewReport:
@@ -69,3 +84,26 @@ def test_pdf_does_not_leak_enum_names():
 def test_pdf_embeds_a_unicode_font():
     data = render_report_pdf(_report())
     assert b"DejaVuSans" in data
+
+
+def test_pdf_renders_a_report_without_assessable_answers():
+    report = InterviewReport(
+        session_id="INT-NOEVIDENCE",
+        job_title="Backend Engineer",
+        seniority="mid",
+        total_turns=8,
+        competencies=[],
+        overall_score=None,
+        summary="No assessable answers were given.",
+        recommendation="inconclusive",
+        competency_count=4,
+        assessed_count=0,
+        skipped_competencies=["API design"],
+        no_usable_answer_competencies=["Databases"],
+        not_assessed=["Debugging", "Communication"],
+    )
+
+    data = render_report_pdf(report, compress=False)
+
+    assert data.startswith(b"%PDF")
+    assert len(data) > 1000

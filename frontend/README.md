@@ -1,7 +1,7 @@
 # Frontend (Next.js)
 
-The primary UI for the Adaptive Interview Simulator. It talks to the FastAPI
-backend in `../backend`.
+The primary UI for Cuewise, an adaptive interview simulator. It talks to the
+FastAPI backend in `../backend`.
 
 ## Stack
 

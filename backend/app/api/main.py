@@ -20,11 +20,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai.interviewer import InterviewEngine
-from app.api.routes import health, invites, me, sessions
+from app.api.routes import health, invites, me, sessions, voice
 from app.core.config import Settings, get_settings
 from app.core.ratelimit import RateLimitMiddleware
 from app.db.repository import InterviewRepository
 from app.observability import configure_tracing, shutdown
+from app.services.voice_stream import (
+    DeepgramStreamFactory,
+    VoiceSessionGuard,
+    VoiceTicketStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +54,19 @@ def create_app(
         app.state.settings = settings
         app.state.engine = engine or InterviewEngine(settings=settings)
         app.state.repository = repository or InterviewRepository(settings=settings)
+        # Streaming voice state is per worker. Tickets are single-use and
+        # short-lived; the guard enforces one socket per session.
+        app.state.voice_ticket_store = VoiceTicketStore(
+            settings.voice_ticket_ttl_seconds
+        )
+        app.state.voice_session_guard = VoiceSessionGuard(
+            settings.voice_stream_max_concurrent
+        )
+        app.state.voice_stream_factory = (
+            DeepgramStreamFactory(settings)
+            if settings.voice_stream_available
+            else None
+        )
         logger.info(
             "Interview API ready (database=%s, checkpoint=%s, auth=%s)",
             "postgres"
@@ -92,6 +110,9 @@ def create_app(
     app.include_router(sessions.router, prefix=API_PREFIX)
     app.include_router(invites.router, prefix=API_PREFIX)
     app.include_router(me.router, prefix=API_PREFIX)
+    app.include_router(voice.router, prefix=API_PREFIX)
+    # WebSocket lives at the root (browsers upgrade /ws/voice directly).
+    app.include_router(voice.ws_router)
 
     @app.get("/", tags=["health"])
     def root() -> dict:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
@@ -28,6 +28,12 @@ from app.ai.prompts import (
     render_question_prompt,
     render_setup_prompt,
     render_turn_prompt,
+)
+from app.ai.rules import (
+    MAX_QUESTION_WORDS,
+    question_has_multiple_questions,
+    question_too_long,
+    truncate_question,
 )
 from app.ai.schemas import (
     CandidateProfile,
@@ -139,6 +145,7 @@ class InterviewEngine:
             candidate_email=candidate_email.strip().lower(),
             candidate_profile=candidate_profile,
             invite_expires_at=invite_expires_at,
+            created_at=datetime.now(timezone.utc),
         )
         logger.info(
             "Created session %s for %r (%s) with %d competencies",
@@ -147,7 +154,11 @@ class InterviewEngine:
             session.seniority.value,
             len(competencies),
         )
-        return InterviewState(session=session, current_question=first_question)
+        return InterviewState(
+            session=session,
+            current_question=first_question,
+            current_competency=competencies[0].name,
+        )
 
     def create_invited_session(
         self,
@@ -183,6 +194,7 @@ class InterviewEngine:
             candidate_name=candidate_name.strip(),
             candidate_email=email,
             invite_expires_at=expires_at,
+            created_at=datetime.now(timezone.utc),
         )
         logger.info(
             "Created invited session %s for %s (%r)",
@@ -227,6 +239,7 @@ class InterviewEngine:
             candidate_email=session.candidate_email,
             candidate_profile=profile,
             invite_expires_at=session.invite_expires_at,
+            created_at=session.created_at,
         )
         logger.info(
             "Started invited session %s with %d competencies",
@@ -271,6 +284,12 @@ class InterviewEngine:
         first_question = str(
             data.get("first_question") or "Tell me about your experience relevant to this role."
         ).strip()
+        if question_has_multiple_questions(first_question):
+            first_question = (
+                f"What is one example of {competencies[0].name.lower()} from your work?"
+            )
+        if question_too_long(first_question):
+            first_question = truncate_question(first_question, MAX_QUESTION_WORDS)
         return competencies, first_question
 
     @staticmethod
@@ -285,7 +304,9 @@ class InterviewEngine:
             ) from exc
 
     # ── one turn (Workflow B equivalent) ──────────────────────
-    def submit_answer(self, state: InterviewState, answer: str) -> InterviewState:
+    def submit_answer(
+        self, state: InterviewState, answer: str, *, skip: bool = False
+    ) -> InterviewState:
         """Evaluate ``answer`` and advance the state by one turn.
 
         The work is delegated to the LangGraph state machine
@@ -294,9 +315,13 @@ class InterviewEngine:
         if state.completed:
             raise InterviewError("This interview is already complete.")
 
-        clean_answer = answer.strip() or "(no answer given)"
+        clean_answer = "I don't know" if skip else answer.strip() or "(no answer given)"
         payload = state_payload(state)
         payload["answer"] = clean_answer
+        # The explicit Skip control short-circuits the model. Typed honest
+        # passes and meaningless replies are classified by the graph from the
+        # text, so a mash reply is not mistaken for a deliberate skip.
+        payload["skip"] = skip
         config = {
             "configurable": {"thread_id": state.session.session_id},
             "run_name": f"interview-turn-{state.turn_number}",
@@ -311,7 +336,13 @@ class InterviewEngine:
             ),
         }
         result = self._graph.invoke(payload, config=config)
-        return state_from_payload(result)
+        state = state_from_payload(result)
+        # Record the model that actually served this turn (fallback providers
+        # included), so the report's provenance line is not a guess.
+        served = getattr(self.client, "last_model", "")
+        if served:
+            state.model_used = served
+        return state
 
     # ── internals ─────────────────────────────────────────────
     def _evaluate_turn(self, state: InterviewState, answer: str) -> TurnResult:
@@ -395,9 +426,14 @@ class InterviewEngine:
         if isinstance(raw, list):
             for item in raw[:6]:
                 try:
-                    competencies.append(Competency.model_validate(item))
+                    competency = Competency.model_validate(item)
                 except ValidationError:
                     continue
+                if all(
+                    existing.name.casefold() != competency.name.casefold()
+                    for existing in competencies
+                ):
+                    competencies.append(competency)
         # Guarantee the report has something to score against.
         index = 0
         while len(competencies) < 4:
