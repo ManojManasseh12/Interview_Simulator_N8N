@@ -8,7 +8,7 @@ The brief requires the n8n Form Trigger to start the workflow, so a live demo mu
 run through n8n. But n8n workflows are hard to unit-test and slow to iterate on.
 Keeping the same loop in `backend/app/ai/interviewer.py` means:
 
-- the decision logic is testable in milliseconds with a fake Claude client;
+- the decision logic is testable in milliseconds with a fake LLM client;
 - the prompts can be tuned from a terminal before touching n8n;
 - the app still works if the n8n instance is down (`INTERVIEW_BACKEND=local`).
 
@@ -20,8 +20,8 @@ same. The Python path is the source of truth.
 Prompts are probabilistic. The brief makes promises that must hold: at least 8
 turns, every competency covered, no more than N probes in a row, off-topic answers
 redirected. Those are enforced in `apply_rules`, independent of what the model
-returns. Claude keeps the parts that need judgment: scoring, wording, and which
-gap to probe.
+returns. The configured LLM provider keeps the parts that need judgment:
+scoring, wording, and which gap to probe.
 
 ## Why strict JSON with a repair retry?
 
@@ -39,7 +39,7 @@ item 6.
 
 ## Why the report is deterministic
 
-Scores are averaged in code and weighted by competency importance. Claude only
+Scores are averaged in code and weighted by competency importance. The LLM only
 writes the prose summary and recommendation; if that call fails, a heuristic
 summary keeps the report usable. This avoids the report contradicting the scores.
 Recommendation thresholds: `>= 4.0 strong-hire/hire`, `>= 3.0 maybe`, otherwise

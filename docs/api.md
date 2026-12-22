@@ -5,10 +5,13 @@ It adds durable storage (SQLite or Postgres), JWT authentication and per-client
 rate limiting.
 
 ```
-Streamlit (INTERVIEW_BACKEND=api) ──HTTP──► FastAPI ──► LangGraph ──► Claude
+Streamlit (INTERVIEW_BACKEND=api) ──HTTP──► FastAPI ──► LangGraph ──► LLM provider
                                               │
                                               └──► SQLite / Postgres
 ```
+
+Any supported LLM provider can be used (Groq, Anthropic Claude, Gemini or
+Mistral); configure the keys you have and put them in `LLM_PROVIDER_ORDER`.
 
 ## Run it
 
@@ -29,7 +32,8 @@ Interactive docs: <http://localhost:8000/docs>. Health check:
 Or run the Docker stack (API + Postgres):
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
+export GROQ_API_KEY=...   # or ANTHROPIC_API_KEY / GEMINI_API_KEY / MISTRAL_API_KEY
+export LLM_PROVIDER_ORDER=groq
 export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 docker compose up --build
 ```
@@ -175,8 +179,9 @@ curl -s http://localhost:8000/api/sessions/INT-AB12CD/answers \
 }
 ```
 
-`409` means the interview is already complete. `502` means Claude could not be
-reached or returned unusable JSON.
+`409` means the interview is already complete. `502` means the configured LLM
+provider(s) could not be reached or returned unusable JSON (details are logged
+server-side; the client gets a safe message).
 
 ### Report and PDF
 

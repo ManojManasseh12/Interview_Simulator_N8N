@@ -21,6 +21,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/) and
 
 ### Changed
 
+- Docs are now provider-neutral and cover the mandatory project sections:
+  problem statement, what it does, how to run it, environment variables, tech
+  stack, architecture and folder structure. Claude is documented as an optional
+  provider rather than a requirement; any configured provider in
+  `LLM_PROVIDER_ORDER` is sufficient.
+- `backend/.env.example` adds `NO_ANSWER_LIMIT` and the legacy `CLAUDE_API_KEY`
+  alias, and clarifies that `FRONTEND_BASE_URL` is a single URL while
+  `CORS_ORIGINS` is a comma-separated list.
 - Supabase users are **candidates by default**. Hiring-manager access comes from
   a signed `app_metadata.role` claim or an email in `ADMIN_EMAILS`; the previous
   implicit "every verified user is an admin" behaviour is gone.

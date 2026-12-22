@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { connection } from "next/server";
 
 import { CandidateRedirect } from "@/components/candidate-redirect";
 import { Breadcrumb, Eyebrow } from "@/components/ui";
@@ -12,8 +11,6 @@ import {
   READINESS_TITLE,
   WORKSPACE_LABEL,
 } from "@/lib/marketing-copy";
-
-export const instant = false;
 
 async function loadHealth(): Promise<
   { health: Health; error: null } | { health: null; error: string }
@@ -47,7 +44,6 @@ const STEPS = [
 ];
 
 export default async function Home() {
-  await connection();
   const { health } = await loadHealth();
 
   return (

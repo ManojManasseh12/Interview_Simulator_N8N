@@ -1,5 +1,11 @@
 # n8n Cloud setup
 
+> **Provider note:** The legacy Workflow A/B JSON in `backend/n8n/` uses an
+> Anthropic HTTP credential as one working example. Claude is **not** mandatory:
+> replace that node with any supported LLM provider (Groq, Gemini, Mistral) or
+> point the workflows at your own backend. The live invite/completion workflows
+> call the FastAPI backend, which selects providers via `LLM_PROVIDER_ORDER`.
+
 This guide connects the Streamlit app to the two imported workflows. The Python
 engine works without n8n; this path is what satisfies the brief’s n8n Form
 Trigger requirement.
@@ -189,7 +195,7 @@ curl -X POST http://127.0.0.1:8000/api/invites \
 
 The response contains the `invite_url`. The candidate signs in with the
 Supabase magic link, fills the profile, and the interview starts. Invite
-creation does not call Claude, so it works even when the LLM is unavailable.
+creation does not call the LLM, so it works even when the LLM is unavailable.
 
 ### 8.2 Completion → hiring manager
 

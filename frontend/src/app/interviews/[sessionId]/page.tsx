@@ -67,6 +67,53 @@ function friendlyMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function Skeleton({ className = "" }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`shimmer rounded-lg bg-slate-200/80 dark:bg-slate-800/80 ${className}`}
+    />
+  );
+}
+
+function InterviewLoadingSkeleton() {
+  return (
+    <main
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      className="mx-auto w-full max-w-6xl flex-1 px-6 pb-16 pt-8"
+    >
+      <span className="sr-only">Loading interview…</span>
+      <div aria-hidden="true">
+        <Skeleton className="h-3 w-44" />
+        <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-3">
+            <Skeleton className="h-2.5 w-24" />
+            <Skeleton className="h-8 w-64 max-w-full" />
+            <div className="flex flex-wrap gap-2">
+              <Skeleton className="h-6 w-20 rounded-full" />
+              <Skeleton className="h-6 w-24 rounded-full" />
+            </div>
+          </div>
+          <Skeleton className="h-9 w-28" />
+        </div>
+        <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_290px]">
+          <div className="space-y-4">
+            <Skeleton className="h-20 w-full rounded-xl" />
+            <Skeleton className="h-64 w-full rounded-2xl" />
+            <Skeleton className="h-12 w-full rounded-xl" />
+          </div>
+          <div className="space-y-4">
+            <Skeleton className="h-56 w-full rounded-2xl" />
+            <Skeleton className="h-32 w-full rounded-2xl" />
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export default function InterviewPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
@@ -86,15 +133,12 @@ export default function InterviewPage() {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [reviewerView, setReviewerView] = useState(true);
   const [autoRead, setAutoRead] = useState(false);
   const [maxTurnsRule, setMaxTurnsRule] = useState(10);
   // Captured once when the session loads, so invite-expiry checks never call
   // Date.now() during render.
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const answerRef = useRef("");
-
-  const canSeeScores = canManage && reviewerView;
 
   const loadReport = useCallback(async (id: string) => {
     setReportError(null);
@@ -342,11 +386,7 @@ export default function InterviewPage() {
   }
 
   if (!session) {
-    return (
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-12">
-        <p className="text-sm text-slate-500">Loading interview…</p>
-      </main>
-    );
+    return <InterviewLoadingSkeleton />;
   }
 
   const invited = session.session.status === "invited";
@@ -397,23 +437,9 @@ export default function InterviewPage() {
               <span className="capitalize">{session.session.seniority}</span>
             </SoftBadge>
             <StatusBadge status={session.session.status} />
-            {!invited && (
-              <SoftBadge tone={canSeeScores ? "sky" : "slate"}>
-                {canSeeScores ? "Reviewer mode" : "Candidate mode"}
-              </SoftBadge>
-            )}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canManage && !invited && (
-            <button
-              type="button"
-              onClick={() => setReviewerView((value) => !value)}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              {reviewerView ? "Preview candidate view" : "Switch to reviewer"}
-            </button>
-          )}
           {canManage && (
             <Link
               href="/sessions"
@@ -429,16 +455,10 @@ export default function InterviewPage() {
         <div className="mx-auto max-w-3xl">
           <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
             <Eyebrow>Competencies being assessed</Eyebrow>
-            <ul className="mt-3 flex flex-wrap gap-2">
-              {session.session.competencies.map((competency) => (
-                <li
-                  key={competency.name}
-                  className="rounded-full border border-slate-200 px-3 py-1 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-400"
-                >
-                  {competency.name} · weight {competency.weight}
-                </li>
-              ))}
-            </ul>
+            <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-400">
+              Cuewise tailors the competency list for this role once you submit
+              your profile, so the questions can reflect your experience.
+            </p>
           </section>
           {inviteExpired ? (
             <ExpiredInvitePanel expiresAt={inviteExpiry} />
@@ -512,7 +532,7 @@ export default function InterviewPage() {
               </div>
             )}
 
-            {lastTurn && <TurnFeedback turn={lastTurn} showScores={canSeeScores} />}
+            {lastTurn && <TurnFeedback turn={lastTurn} showScores={canManage} />}
 
             <section className="mt-6 rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm ring-1 ring-indigo-100 dark:border-indigo-900/60 dark:bg-slate-950 dark:ring-indigo-950/60">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -603,7 +623,7 @@ export default function InterviewPage() {
                       <TurnHistory
                         key={turn.turn_number}
                         turn={turn}
-                        showScores={canSeeScores}
+                        showScores={canManage}
                       />
                     ))}
                 </div>
@@ -611,7 +631,7 @@ export default function InterviewPage() {
             )}
           </div>
 
-          <InterviewSidebar session={session} canSeeScores={canSeeScores} />
+          <InterviewSidebar session={session} canSeeScores={canManage} />
         </div>
       )}
     </main>
@@ -1301,9 +1321,35 @@ function CompletedPanel({
       )}
 
       {!report && !reportError && (
-        <p className="mt-6 text-sm text-slate-500">
-          Building your competency report…
-        </p>
+        <section
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+          className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-950"
+        >
+          <span className="sr-only">Building your competency report…</span>
+          <div aria-hidden="true">
+            <div className="flex flex-wrap items-center gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
+              <div className="space-y-2">
+                <Skeleton className="h-2.5 w-24" />
+                <Skeleton className="h-10 w-28" />
+              </div>
+              <Skeleton className="h-8 w-28 rounded-full" />
+            </div>
+            <div className="mt-5 space-y-4">
+              {[0, 1, 2].map((row) => (
+                <div key={row} className="space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <Skeleton className="h-4 w-40 max-w-[60%]" />
+                    <Skeleton className="h-4 w-10" />
+                  </div>
+                  <Skeleton className="h-2 w-full rounded-full" />
+                </div>
+              ))}
+            </div>
+            <Skeleton className="mt-6 h-3 w-64 max-w-full" />
+          </div>
+        </section>
       )}
 
       {report && (
@@ -1436,7 +1482,7 @@ function CompletedPanel({
                 >
                   {downloading ? "Preparing PDF…" : "Download PDF report"}
                 </button>
-                {canManage && (
+                {/* {canManage && (
                   <>
                     <Link
                       href={`/interviews/new?${new URLSearchParams({
@@ -1455,7 +1501,7 @@ function CompletedPanel({
                       Start another interview
                     </Link>
                   </>
-                )}
+                )} */}
               </div>
             </>
           ) : (
