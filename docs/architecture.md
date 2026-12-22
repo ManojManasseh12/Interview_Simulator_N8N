@@ -25,7 +25,7 @@
 Form Trigger
    │  job title, JD, seniority, candidate name
    ▼
-Build setup request (Code) ── session id + LLM payload
+Build setup request (Code) ── session id + LLM payload 
    ▼
 LLM provider: extract competencies (HTTP)
    ▼
