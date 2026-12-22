@@ -99,6 +99,14 @@ def _viewer_state(state: InterviewState, user: dict) -> dict:
         {field: entry[field] for field in _CANDIDATE_TURN_FIELDS if field in entry}
         for entry in payload.get("history", [])
     ]
+    # The scoring rubric (anchors) is reviewer-only, like weights and scores.
+    session = payload.get("session")
+    if isinstance(session, dict) and isinstance(session.get("competencies"), list):
+        session["competencies"] = [
+            {key: value for key, value in competency.items() if key != "anchors"}
+            for competency in session["competencies"]
+            if isinstance(competency, dict)
+        ]
     return payload
 
 

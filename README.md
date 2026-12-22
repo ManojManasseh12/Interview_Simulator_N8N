@@ -475,6 +475,7 @@ cd backend
 ../.venv/bin/python -m pytest -q          # unit + API tests, no network
 ../.venv/bin/ruff check .
 ../.venv/bin/python evals/run_evals.py    # offline behavioral scenarios
+../.venv/bin/python evals/repeatability.py --runs 3  # same answer, pinned provider/model
 
 cd ../frontend
 npm run lint

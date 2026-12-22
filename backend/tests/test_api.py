@@ -240,6 +240,25 @@ def test_list_sessions_supports_search_and_pagination(api_factory):
     assert invalid.status_code == 422
 
 
+_REVIEWER_TURN_FIELDS = (
+    "score",
+    "decision",
+    "strengths",
+    "gaps",
+    "off_topic",
+    "why_note",
+    "evidence",
+    "rationale",
+    "evidence_verified",
+    "low_confidence",
+)
+
+
+def _assert_no_reviewer_fields(payload: dict) -> None:
+    for field in _REVIEWER_TURN_FIELDS:
+        assert field not in payload
+
+
 def test_candidate_responses_never_include_scores_or_judgements(api_factory):
     api = api_factory(auth_disabled=False)
     admin = auth_header(
@@ -248,7 +267,6 @@ def test_candidate_responses_never_include_scores_or_judgements(api_factory):
     created = api.client.post("/api/sessions", json=SESSION_BODY, headers=admin)
     assert created.status_code == 201
     session_id = created.json()["session"]["session_id"]
-
     candidate = auth_header(
         create_access_token(
             subject="ada@example.com",
@@ -267,15 +285,9 @@ def test_candidate_responses_never_include_scores_or_judgements(api_factory):
         )
         assert response.status_code == 200
         body = response.json()
-        for field in (
-            "score",
-            "decision",
-            "strengths",
-            "gaps",
-            "off_topic",
-            "why_note",
-        ):
-            assert field not in body["turn"]
+        _assert_no_reviewer_fields(body["turn"])
+        for competency in body["state"]["session"]["competencies"]:
+            assert "anchors" not in competency
         if body["completed"]:
             break
     else:
@@ -283,16 +295,10 @@ def test_candidate_responses_never_include_scores_or_judgements(api_factory):
 
     state = api.client.get(f"/api/sessions/{session_id}", headers=candidate)
     assert state.status_code == 200
+    for competency in state.json()["session"]["competencies"]:
+        assert "anchors" not in competency
     for entry in state.json()["history"]:
-        for field in (
-            "score",
-            "decision",
-            "strengths",
-            "gaps",
-            "off_topic",
-            "why_note",
-        ):
-            assert field not in entry
+        _assert_no_reviewer_fields(entry)
         assert entry["question"] and entry["answer"]
 
     # Scored reports (screen and PDF) are reviewer-only, enforced by the API.
@@ -308,15 +314,33 @@ def test_candidate_responses_never_include_scores_or_judgements(api_factory):
     )
 
     # The reviewer still sees everything, and the list row carries the score.
+    admin_state = api.client.get(f"/api/sessions/{session_id}", headers=admin)
+    assert admin_state.status_code == 200
+    admin_body = admin_state.json()
+    assert admin_body["session"]["competencies"][0]["anchors"]["score_1"]
+    admin_entry = admin_body["history"][0]
+    assert admin_entry["evidence"]
+    assert admin_entry["rationale"]
+    assert admin_entry["evidence_verified"] is True
+    assert admin_entry["low_confidence"] is False
+
     report = api.client.get(f"/api/sessions/{session_id}/report", headers=admin)
     assert report.status_code == 200
-    assert report.json()["overall_score"] >= 1.0
+    report_body = report.json()
+    assert report_body["overall_score"] >= 1.0
+    assert report_body["competencies"][0]["anchors"]["score_1"]
+    assert report_body["verified_evidence_turns"] == report_body["scored_turns"]
+    assert report_body["low_confidence_competencies"] == []
+    assert report_body["critical_weaknesses"] == []
+    assert report_body["notes"] == []
+    assert report_body["evidence"][0]["evidence_verified"] is True
+    assert report_body["evidence"][0]["rationale"]
 
     listed = api.client.get("/api/sessions", headers=admin)
     assert listed.status_code == 200
     row = next(item for item in listed.json() if item["session_id"] == session_id)
-    assert row["score"] == report.json()["overall_score"]
-    assert row["recommendation"] == report.json()["recommendation"]
+    assert row["score"] == report_body["overall_score"]
+    assert row["recommendation"] == report_body["recommendation"]
     assert row["max_turns"] >= 8
 
 

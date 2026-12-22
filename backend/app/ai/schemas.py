@@ -40,9 +40,25 @@ class _ForgivingModel(BaseModel):
     model_config = ConfigDict(extra="ignore", use_enum_values=False)
 
 
+class ScoringAnchors(_ForgivingModel):
+    """Concrete 1/3/5 rubric descriptions for one competency."""
+
+    score_1: str = ""
+    score_3: str = ""
+    score_5: str = ""
+
+    @field_validator("score_1", "score_3", "score_5", mode="before")
+    @classmethod
+    def _clean_anchor(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        return " ".join(str(v).split())[:400]
+
+
 class Competency(_ForgivingModel):
     name: str
     weight: int = Field(default=1, ge=1, le=5)
+    anchors: ScoringAnchors = Field(default_factory=ScoringAnchors)
 
     @field_validator("name")
     @classmethod
@@ -51,6 +67,13 @@ class Competency(_ForgivingModel):
         if not v:
             raise ValueError("competency name cannot be empty")
         return v
+
+    @field_validator("anchors", mode="before")
+    @classmethod
+    def _normalise_anchors(cls, v: Any) -> Any:
+        if isinstance(v, ScoringAnchors):
+            return v
+        return v if isinstance(v, dict) else {}
 
 
 class CandidateProfile(_ForgivingModel):
@@ -136,6 +159,10 @@ class Evaluation(_ForgivingModel):
     score: int = Field(ge=1, le=5)
     strengths: str = ""
     gaps: str = ""
+    # Verbatim excerpt from the candidate's answer supporting the score, plus
+    # the model's short reason the answer matches the competency anchors.
+    evidence: str = ""
+    rationale: str = ""
 
     @field_validator("score", mode="before")
     @classmethod
@@ -156,6 +183,13 @@ class Evaluation(_ForgivingModel):
     @classmethod
     def _clean_competency(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("evidence", "rationale", mode="before")
+    @classmethod
+    def _clean_score_evidence(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        return " ".join(str(v).split())[:600]
 
 
 class TurnResult(_ForgivingModel):
@@ -217,6 +251,12 @@ class TurnLogEntry(_ForgivingModel):
     why_note: str
     strengths: str = ""
     gaps: str = ""
+    # Evidence-backed scoring: a quote from the answer, a short rationale, and
+    # deterministic verification fields computed by the rules layer.
+    evidence: str = ""
+    rationale: str = ""
+    evidence_verified: bool = False
+    low_confidence: bool = False
 
 
 def is_evidence(entry: TurnLogEntry) -> bool:
@@ -346,6 +386,18 @@ class CompetencyScore(_ForgivingModel):
     average: float = Field(ge=1.0, le=5.0)
     turns: int = Field(ge=1)
     weight: int = Field(default=1, ge=1, le=5)
+    anchors: ScoringAnchors = Field(default_factory=ScoringAnchors)
+    verified_turns: int = Field(default=0, ge=0)
+    # True when at least one scored turn lacks a matched verbatim quote. The
+    # score itself is unchanged; this only limits confidence in quote support.
+    low_confidence: bool = False
+
+    @field_validator("anchors", mode="before")
+    @classmethod
+    def _normalise_anchors(cls, v: Any) -> Any:
+        if isinstance(v, ScoringAnchors):
+            return v
+        return v if isinstance(v, dict) else {}
 
 
 class CompetencyEvidence(_ForgivingModel):
@@ -355,6 +407,9 @@ class CompetencyEvidence(_ForgivingModel):
     turn_number: int = Field(ge=1)
     score: int = Field(ge=1, le=5)
     quote: str
+    rationale: str = ""
+    evidence_verified: bool = False
+    low_confidence: bool = False
 
 
 class InterviewReport(_ForgivingModel):
@@ -384,6 +439,17 @@ class InterviewReport(_ForgivingModel):
     ended_early_reason: str = ""
     # Short answer excerpts, one per assessed competency.
     evidence: list[CompetencyEvidence] = Field(default_factory=list)
+    # Quote-match summary. A match confirms quoted words appear in the answer;
+    # it does not prove the score is correct. Competencies with any unmatched
+    # scored turn are listed so one matching quote cannot hide unsupported turns.
+    low_confidence_competencies: list[str] = Field(default_factory=list)
+    verified_evidence_turns: int = Field(default=0, ge=0)
+    scored_turns: int = Field(default=0, ge=0)
+    # Neutral observations (e.g. limited turn-level evidence in a weak interview).
+    notes: list[str] = Field(default_factory=list)
+    # Deterministic informational warnings for low-scoring, role-critical
+    # competencies. Never affects the recommendation.
+    critical_weaknesses: list[str] = Field(default_factory=list)
     # Which model produced the narrative (for the PDF's provenance line).
     model: str = ""
 

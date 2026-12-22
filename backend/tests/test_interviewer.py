@@ -25,13 +25,23 @@ class FakeClient:
         return self.responses.pop(0)
 
 
-def _turn(competency, score, decision, complete=False, off_topic=False):
+def _turn(
+    competency,
+    score,
+    decision,
+    complete=False,
+    off_topic=False,
+    evidence="",
+    rationale="",
+):
     return {
         "evaluation": {
             "competency": competency,
             "score": score,
             "strengths": "clear",
             "gaps": "",
+            "evidence": evidence,
+            "rationale": rationale,
         },
         "decision": decision,
         "off_topic": off_topic,
@@ -98,3 +108,101 @@ def test_sparse_setup_is_padded_to_four_competencies(settings):
         job_title="Backend Engineer", job_description="Design APIs.", seniority="mid"
     )
     assert len(state.session.competencies) >= 4
+    for competency in state.session.competencies:
+        assert competency.anchors.score_1.strip()
+        assert competency.anchors.score_3.strip()
+        assert competency.anchors.score_5.strip()
+
+
+def test_generated_anchors_are_kept_and_missing_ones_use_seniority_fallback(
+    settings,
+):
+    setup = {
+        "competencies": [
+            {
+                "name": "API design",
+                "weight": 4,
+                "anchors": {
+                    "score_1": "No API contract.",
+                    "score_3": "",
+                    "score_5": "Designs contracts, failure modes and trade-offs.",
+                },
+            },
+            {"name": "Databases", "weight": 2},
+            {"name": "Debugging", "weight": 2},
+            {"name": "Communication", "weight": 1},
+        ],
+        "first_question": "How would you design a rate limiter?",
+    }
+    engine = InterviewEngine(client=FakeClient([setup]), settings=settings)
+    state = engine.create_session(
+        job_title="Senior Backend Engineer",
+        job_description="Design APIs and scale databases.",
+        seniority="senior",
+    )
+    api = state.session.competencies[0]
+    databases = state.session.competencies[1]
+
+    assert api.anchors.score_1 == "No API contract."
+    assert api.anchors.score_5 == (
+        "Designs contracts, failure modes and trade-offs."
+    )
+    assert "API design" in api.anchors.score_3
+    assert "scale" in api.anchors.score_3.lower()
+    assert databases.anchors.score_1
+    assert databases.anchors.score_3
+    assert databases.anchors.score_5
+
+
+def test_verbatim_evidence_is_recorded_as_verified(settings):
+    responses = [
+        SETUP,
+        _turn(
+            "API design",
+            4,
+            "advance",
+            evidence="token bucket",
+            rationale="Describes a concrete rate-limiting approach.",
+        ),
+    ]
+    engine = InterviewEngine(client=FakeClient(responses), settings=settings)
+    state = engine.create_session(
+        job_title="Backend Engineer", job_description="Design APIs.", seniority="mid"
+    )
+    state = engine.submit_answer(
+        state, "I would use a token bucket in Redis with per-tenant limits."
+    )
+
+    entry = state.history[0]
+    assert entry.evidence == "token bucket"
+    assert entry.rationale == "Describes a concrete rate-limiting approach."
+    assert entry.evidence_verified is True
+    assert entry.low_confidence is False
+
+
+def test_missing_or_invented_evidence_marks_turn_low_confidence(settings):
+    for evidence in ("", "sliding window counter"):
+        responses = [
+            SETUP,
+            _turn(
+                "API design",
+                4,
+                "advance",
+                evidence=evidence,
+                rationale="Claims a rate-limiting approach.",
+            ),
+        ]
+        engine = InterviewEngine(client=FakeClient(responses), settings=settings)
+        state = engine.create_session(
+            job_title="Backend Engineer",
+            job_description="Design APIs.",
+            seniority="mid",
+        )
+        state = engine.submit_answer(state, "I would use a token bucket in Redis.")
+
+        entry = state.history[0]
+        assert entry.evidence == evidence
+        assert entry.rationale == "Claims a rate-limiting approach."
+        assert entry.evidence_verified is False
+        assert entry.low_confidence is True
+        engine.close()

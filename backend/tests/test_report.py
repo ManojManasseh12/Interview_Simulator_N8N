@@ -9,7 +9,7 @@ from app.ai.report import (
     recommendation_from_score,
     render_report_markdown,
 )
-from app.ai.schemas import CompetencyScore, InterviewReport
+from app.ai.schemas import CompetencyScore, InterviewReport, ScoringAnchors
 from tests.conftest import make_entry
 
 
@@ -294,7 +294,7 @@ def test_evidence_quotes_skip_non_answers_and_pick_the_best_turn(state, settings
     assert state.history[0].answer not in [item.quote for item in report.evidence]
 
 
-def test_weak_interview_keeps_turn_level_strength_as_limited_evidence(state, settings):
+def test_weak_interview_keeps_limited_evidence_as_a_neutral_note(state, settings):
     state.history = [
         make_entry(1, "API design", 2, "advance"),
         make_entry(4, "Databases", 1, "advance"),
@@ -307,11 +307,139 @@ def test_weak_interview_keeps_turn_level_strength_as_limited_evidence(state, set
         settings=settings,
     )
 
+    assert "None demonstrated" in report.strengths
+    assert not any(item.startswith("Limited evidence") for item in report.strengths)
     assert any(
         item.startswith("Limited evidence — turn 4:")
-        for item in report.strengths
+        for item in report.notes
     )
-    assert "None demonstrated" not in report.strengths
+    markdown = render_report_markdown(report)
+    assert "**Additional notes**" in markdown
+    assert "Limited evidence — turn 4:" in markdown
+
+
+def test_summary_handles_tied_strongest_and_weakest_scores(state, settings):
+    state.history = [
+        make_entry(1, "API design", 4, "advance"),
+        make_entry(2, "Databases", 4, "advance"),
+        make_entry(3, "Debugging", 4, "advance"),
+        make_entry(4, "Communication", 4, "advance"),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert "All assessed areas tied at 4.0/5" in report.summary
+    assert "strongest" not in report.summary
+    assert "weakest" not in report.summary
+
+
+def test_summary_pluralises_tied_top_and_bottom_scores(state, settings):
+    state.session.competencies[0].weight = 1
+    state.session.competencies[1].weight = 1
+    state.session.competencies[2].weight = 1
+    state.session.competencies[3].weight = 1
+    state.history = [
+        make_entry(1, "API design", 4, "advance"),
+        make_entry(2, "Databases", 4, "advance"),
+        make_entry(3, "Debugging", 2, "advance"),
+        make_entry(4, "Communication", 2, "advance"),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert "strongest assessed areas were api design and databases" in report.summary
+    assert "weakest assessed areas were debugging and communication" in report.summary
+
+
+def test_critical_weakness_flag_is_informational_and_does_not_change_recommendation(
+    state, settings
+):
+    state.session.competencies[0].weight = 2
+    state.session.competencies[1].weight = 5  # Databases is role-critical
+    state.history = [
+        make_entry(
+            1,
+            "API design",
+            4,
+            "advance",
+            answer="We use a token bucket in Redis.",
+            evidence="token bucket",
+        ),
+        make_entry(
+            2,
+            "Databases",
+            2,
+            "probe",
+            answer="I would use Postgres with indexes.",
+            evidence="Postgres with indexes",
+        ),
+        make_entry(
+            3,
+            "Debugging",
+            4,
+            "advance",
+            answer="I would check logs and metrics.",
+            evidence="logs and metrics",
+        ),
+        make_entry(
+            4,
+            "Communication",
+            4,
+            "advance",
+            answer="I would share a clear incident update.",
+            evidence="clear incident update",
+        ),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    assert report.overall_score == 3.0
+    assert report.recommendation == "maybe"
+    assert len(report.critical_weaknesses) == 1
+    warning = report.critical_weaknesses[0]
+    assert warning.startswith("Databases — average 2.0/5")
+    assert "role-critical weight 5/5" in warning
+    assert "recommendation unchanged" in warning
+    markdown = render_report_markdown(report)
+    assert "**Role-critical competency watchlist (informational)**" in markdown
+    assert "Databases — average 2.0/5" in markdown
+
+    # A low score in a non-critical competency does not create a warning.
+    state.session.competencies[1].weight = 2
+    non_critical = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+    assert non_critical.critical_weaknesses == []
+
+
+def test_critical_weakness_requires_an_assessed_turn_and_skips_unassessed(state, settings):
+    state.session.competencies[1].weight = 5
+    state.history = [
+        make_entry(1, "API design", 4, "advance"),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    # Databases was never asked; that is a coverage gap, not a proven weakness.
+    assert report.critical_weaknesses == []
 
 
 def test_gap_citations_use_singular_and_plural_turns(state, settings):
@@ -372,3 +500,175 @@ def test_report_names_the_model_that_answered(state, settings):
     )
 
     assert report.model == "claude-sonnet-5-5"
+
+
+def test_aggregate_scores_attach_anchors_and_confidence(state):
+    state.session.competencies[0].anchors = ScoringAnchors(
+        score_1="No API contract.",
+        score_3="Basic API design.",
+        score_5="Strong contracts and trade-offs.",
+    )
+    state.history = [
+        make_entry(
+            1,
+            "API design",
+            4,
+            "advance",
+            answer="We use a token bucket in Redis.",
+            evidence="token bucket",
+            rationale="Concrete rate limiter design.",
+        ),
+        make_entry(
+            2,
+            "API design",
+            2,
+            "probe",
+            answer="We use a token bucket in Redis.",
+            evidence="invented quote",
+        ),
+        make_entry(3, "Databases", 3, "advance"),
+    ]
+
+    scores = {score.competency: score for score in aggregate_scores(state)}
+    api = scores["API design"]
+    databases = scores["Databases"]
+
+    assert api.average == 3.0
+    assert api.anchors.score_1 == "No API contract."
+    assert api.anchors.score_5 == "Strong contracts and trade-offs."
+    assert api.verified_turns == 1
+    # One unmatched turn is enough to limit quote support; the score stays.
+    assert api.low_confidence is True
+    assert databases.verified_turns == 0
+    assert databases.low_confidence is True
+    assert "Databases" in databases.anchors.score_1
+    assert databases.anchors.score_3
+    assert databases.anchors.score_5
+
+
+def test_report_keeps_low_confidence_scores_and_exposes_evidence_conflict(
+    state, settings
+):
+    state.history = [
+        make_entry(
+            1,
+            "API design",
+            4,
+            "advance",
+            answer="We use a token bucket in Redis.",
+            evidence="token bucket",
+            rationale="Matches the strong API anchor.",
+        ),
+        make_entry(
+            2,
+            "Databases",
+            2,
+            "probe",
+            answer="I would use Postgres with indexes.",
+            evidence="invented quote",
+            rationale="Weak database evidence.",
+        ),
+        make_entry(3, "Debugging", 1, "advance", no_answer=True),
+    ]
+    state.history[2].skipped = True
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    # Low-confidence scores stay in the deterministic average and recommendation.
+    assert report.overall_score == 3.2
+    assert report.recommendation == "maybe"
+    assert report.low_confidence_competencies == ["Databases"]
+    assert report.verified_evidence_turns == 1
+    assert report.scored_turns == 2
+    assert any("Limited quote support" in gap for gap in report.gaps)
+    assert "Limited quote support" in report.summary
+
+    evidence = {item.competency: item for item in report.evidence}
+    api = evidence["API design"]
+    assert api.turn_number == 1
+    assert api.quote == "token bucket"
+    assert api.rationale == "Matches the strong API anchor."
+    assert api.evidence_verified is True
+    assert api.low_confidence is False
+    databases = evidence["Databases"]
+    assert databases.quote == "I would use Postgres with indexes."
+    assert databases.evidence_verified is False
+    assert databases.low_confidence is True
+
+    markdown = render_report_markdown(report)
+    assert "**Quote matching:** 1 of 2 scored turns have a verbatim quote match" in markdown
+    assert "limited quote support: Databases" in markdown
+    assert "does not prove the score is correct" in markdown
+    assert "| API design | 4.0 | 3 | 1 | Quote matched (1/1) |" in markdown
+    assert "| Databases | 2.0 | 2 | 1 | No quote match (0/1) |" in markdown
+    assert "**Scoring anchors**" in markdown
+    assert "API design — 1:" in markdown
+    assert "Matches the strong API anchor." in markdown
+    assert "no verbatim quote match in answer" in markdown
+
+
+def test_build_evidence_prefers_a_verified_quote_over_an_unverified_higher_score(
+    state, settings
+):
+    state.history = [
+        make_entry(
+            1,
+            "API design",
+            4,
+            "advance",
+            answer="We use a token bucket in Redis.",
+            evidence="token bucket",
+            rationale="Verified reasoning.",
+        ),
+        make_entry(
+            2,
+            "API design",
+            5,
+            "advance",
+            answer="Something unrelated entirely.",
+            evidence="invented quote",
+            rationale="Unverified reasoning.",
+        ),
+    ]
+
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    item = next(e for e in report.evidence if e.competency == "API design")
+    assert item.turn_number == 1
+    assert item.score == 4
+    assert item.quote == "token bucket"
+    assert item.evidence_verified is True
+    assert item.low_confidence is False
+    # The unmatched second turn still limits quote support for the competency.
+    assert report.low_confidence_competencies == ["API design"]
+    assert "Partial quote match (1/2)" in render_report_markdown(report)
+
+
+def test_report_markdown_names_fallback_anchors_for_legacy_sessions(state, settings):
+    state.history = [
+        make_entry(
+            1,
+            "API design",
+            4,
+            "advance",
+            answer="We use a token bucket in Redis.",
+            evidence="token bucket",
+        )
+    ]
+    report = build_report(
+        state,
+        client=_FakeClient(error=RuntimeError("no llm")),
+        settings=settings,
+    )
+
+    markdown = render_report_markdown(report)
+    assert "**Scoring anchors**" in markdown
+    assert "An incorrect or irrelevant response that does not demonstrate API design." in markdown

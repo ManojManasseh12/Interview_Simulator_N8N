@@ -1,17 +1,28 @@
 """Competency aggregation and the final scored report.
 
 Deterministic maths lives here (averages, weights, recommendation thresholds).
-Claude only writes the prose summary, and a heuristic fallback keeps the report
-usable if that call fails.
+The configured LLM provider only writes the prose summary, and a heuristic
+fallback keeps the report usable if that call fails.
 """
 
 from __future__ import annotations
 
-import logging
-import re
-
-from app.ai.llm import LLMClient, LLMError
-from app.ai.prompts import render_report_prompt
+from app.ai.anchors import resolve_anchors
+from app.ai.evidence import turn_has_verified_evidence
+from app.ai.llm import LLMClient
+from app.ai.report_parts import (
+    MAX_QUOTE_CHARS,
+    _turn_numbers,
+    build_evidence,
+    build_insufficient_report,
+    classify_unassessed,
+    early_end_reason,
+    generate_model_summary,
+    heuristic_summary,
+    limited_evidence_notes,
+    merge_summary_bullets,
+    model_name,
+)
 from app.ai.schemas import (
     CompetencyEvidence,
     CompetencyScore,
@@ -22,13 +33,33 @@ from app.ai.schemas import (
 )
 from app.core.config import Settings, get_settings
 
-logger = logging.getLogger(__name__)
+__all__ = [
+    "COVERAGE_THRESHOLD",
+    "CRITICAL_MIN_TURNS",
+    "CRITICAL_SCORE_THRESHOLD",
+    "CRITICAL_WEIGHT_THRESHOLD",
+    "MAX_QUOTE_CHARS",
+    "ReportError",
+    "aggregate_scores",
+    "build_report",
+    "critical_weaknesses",
+    "overall_score",
+    "recommendation_from_score",
+    "render_report_markdown",
+]
 
 #: Below this share of competencies assessed, the evidence is insufficient.
 COVERAGE_THRESHOLD = 0.6
 
-#: Longest answer excerpt included as evidence in the report.
-MAX_QUOTE_CHARS = 180
+#: Informational critical-weakness definition:
+#:   * role-critical = competency weight 4 or 5 on the 1-5 weight scale;
+#:   * low score = competency average below 3.0 ("meets expectations");
+#:   * enough evidence = at least one assessable (scored) turn.
+#: Skipped, no-answer and unassessed competencies are coverage/support issues,
+#: not proven weaknesses. These warnings never alter the recommendation.
+CRITICAL_WEIGHT_THRESHOLD = 4
+CRITICAL_SCORE_THRESHOLD = 3.0
+CRITICAL_MIN_TURNS = 1
 
 
 class ReportError(RuntimeError):
@@ -40,26 +71,54 @@ def aggregate_scores(state: InterviewState) -> list[CompetencyScore]:
 
     Skipped and unusable turns are absence of evidence, not a low score.
     """
-    scores: dict[str, list[int]] = {}
+    entries: dict[str, list[TurnLogEntry]] = {}
     for entry in state.history:
         if not is_evidence(entry):
             continue
-        scores.setdefault(entry.competency, []).append(entry.score)
-    weights = {c.name: c.weight for c in state.session.competencies}
+        entries.setdefault(entry.competency, []).append(entry)
     aggregated: list[CompetencyScore] = []
     for competency in state.session.competencies:
-        values = scores.get(competency.name)
-        if not values:
+        turns = entries.get(competency.name)
+        if not turns:
             continue
+        values = [entry.score for entry in turns]
+        verified_turns = sum(
+            1 for entry in turns if turn_has_verified_evidence(entry)
+        )
         aggregated.append(
             CompetencyScore(
                 competency=competency.name,
                 average=round(sum(values) / len(values), 1),
                 turns=len(values),
-                weight=weights.get(competency.name, 1),
+                weight=competency.weight,
+                anchors=resolve_anchors(competency, state.session.seniority),
+                verified_turns=verified_turns,
+                # Any unmatched scored turn limits quote support; one matched
+                # quote must not hide the other unsupported scores.
+                low_confidence=verified_turns < len(turns),
             )
         )
     return aggregated
+
+
+def critical_weaknesses(scores: list[CompetencyScore]) -> list[str]:
+    """Deterministic informational warnings; never used by recommendation logic."""
+    warnings: list[str] = []
+    for score in scores:
+        if score.weight < CRITICAL_WEIGHT_THRESHOLD:
+            continue
+        if score.average >= CRITICAL_SCORE_THRESHOLD:
+            continue
+        if score.turns < CRITICAL_MIN_TURNS:
+            continue
+        turn_word = "turn" if score.turns == 1 else "turns"
+        warnings.append(
+            f"{score.competency} — average {score.average:.1f}/5 across "
+            f"{score.turns} scored {turn_word} (role-critical weight "
+            f"{score.weight}/5; {score.verified_turns}/{score.turns} verbatim "
+            "quotes matched). Informational only; recommendation unchanged."
+        )
+    return warnings
 
 
 def overall_score(scores: list[CompetencyScore]) -> float:
@@ -106,301 +165,13 @@ def recommendation_from_score(
     return "no-hire"
 
 
-def _turn_numbers(state: InterviewState) -> dict[str, list[int]]:
-    turns: dict[str, list[int]] = {}
-    for entry in state.history:
-        if is_evidence(entry):
-            turns.setdefault(entry.competency, []).append(entry.turn_number)
-    return turns
-
-
-def _excerpt(answer: str, limit: int = MAX_QUOTE_CHARS) -> str:
-    """Trim an answer to a readable quote on a word boundary."""
-    text = " ".join(answer.split())
-    if len(text) <= limit:
-        return text
-    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
-    return f"{cut}…"
-
-
-def _evidence(state: InterviewState) -> list[CompetencyEvidence]:
-    """One supporting answer per assessed competency (best score, then longest).
-
-    Deliberately skips non-answers: "d" is not evidence for or against a
-    competency and must not be presented as a quote.
-    """
-    best: dict[str, TurnLogEntry] = {}
-    for entry in state.history:
-        if not is_evidence(entry):
-            continue
-        current = best.get(entry.competency)
-        if current is None or (entry.score, len(entry.answer)) > (
-            current.score,
-            len(current.answer),
-        ):
-            best[entry.competency] = entry
-    return [
-        CompetencyEvidence(
-            competency=entry.competency,
-            turn_number=entry.turn_number,
-            score=entry.score,
-            quote=_excerpt(entry.answer),
-        )
-        for entry in best.values()
-    ]
-
-
-_CITATION_RE = re.compile(r"\bturns?\s+(\d+(?:\s*,\s*\d+)*)", re.IGNORECASE)
-
-
-def _cites_turn(text: str, valid_turns: set[int]) -> bool:
-    """True when a strength or gap cites an actual transcript turn."""
-    citations = [
-        int(number)
-        for match in _CITATION_RE.finditer(text)
-        for number in re.findall(r"\d+", match.group(1))
-    ]
-    return bool(citations) and all(number in valid_turns for number in citations)
-
-
-def _model_name(settings: Settings) -> str:
-    providers = settings.configured_llm_providers
-    if not providers:
-        return ""
-    provider = providers[0]
-    if provider == "anthropic":
-        return settings.anthropic_model_effective
-    return getattr(settings, f"{provider}_model", "")
-
-
-def _turn_phrase(numbers: list[int]) -> str:
-    """Format turn citations with the right singular/plural ("turn 4")."""
-    if not numbers:
-        return ""
-    label = "turn" if len(numbers) == 1 else "turns"
-    return f"{label} {', '.join(str(number) for number in numbers)}"
-
-
-def _best_note(
-    history: list[TurnLogEntry],
-    competency: str,
-    attr: str,
-    *,
-    highest: bool,
-) -> tuple[int, str] | None:
-    """The most informative turn-level strength or gap for a competency."""
-    notes = [
-        entry
-        for entry in history
-        if entry.competency == competency
-        and is_evidence(entry)
-        and getattr(entry, attr).strip()
-    ]
-    if not notes:
-        return None
-    ordered = sorted(
-        notes,
-        key=lambda entry: (entry.score, len(getattr(entry, attr))),
-        reverse=highest,
-    )
-    entry = ordered[0]
-    return entry.turn_number, " ".join(getattr(entry, attr).split())
-
-
-def _heuristic_summary(
+def _score_recommendation(
+    state: InterviewState,
     scores: list[CompetencyScore],
     overall: float,
-    *,
-    history: list[TurnLogEntry],
-    not_assessed: list[str] | None = None,
-    skipped_competencies: list[str] | None = None,
-    no_usable_answer_competencies: list[str] | None = None,
-    competency_count: int | None = None,
-    ended_early: bool = False,
-    ended_early_reason: str = "",
-    turn_numbers: dict[str, list[int]] | None = None,
-) -> tuple[str, list[str], list[str]]:
-    ranked = sorted(scores, key=lambda s: s.average, reverse=True)
-    weakest = ranked[-1] if ranked else None
-    not_assessed = not_assessed or []
-    skipped_competencies = skipped_competencies or []
-    no_usable_answer_competencies = no_usable_answer_competencies or []
-    turn_numbers = turn_numbers or {}
-    total = competency_count or (
-        len(scores)
-        + len(skipped_competencies)
-        + len(no_usable_answer_competencies)
-        + len(not_assessed)
-    )
-
-    # Strengths quote what the candidate actually said, not the average.
-    strengths: list[str] = []
-    for score in ranked[:3]:
-        if score.average < 3.0:
-            continue
-        note = _best_note(history, score.competency, "strengths", highest=True)
-        if note:
-            strengths.append(f"{score.competency} — turn {note[0]}: {note[1]}")
-        else:
-            phrase = _turn_phrase(turn_numbers.get(score.competency, []))
-            strengths.append(
-                f"{score.competency} — {phrase}: answered with enough depth to assess."
-            )
-    if not strengths:
-        # A weak interview can still contain one real strength. Show it as
-        # limited evidence instead of hiding it behind "None demonstrated".
-        limited = sorted(
-            (
-                (entry.turn_number, " ".join(entry.strengths.split()))
-                for entry in history
-                if entry.strengths.strip() and is_evidence(entry)
-            ),
-            key=lambda item: item[0],
-        )
-        strengths = [
-            f"Limited evidence — turn {number}: {text}"
-            for number, text in limited[:2]
-        ]
-    if not strengths:
-        strengths = ["None demonstrated"]
-
-    # Gaps use the turn-level gap the model recorded, not a restated score.
-    gaps: list[str] = []
-    for score in ranked:
-        if score.average >= 3.0:
-            continue
-        note = _best_note(history, score.competency, "gaps", highest=False)
-        if note:
-            gaps.append(f"{score.competency} — turn {note[0]}: {note[1]}")
-        else:
-            phrase = _turn_phrase(turn_numbers.get(score.competency, []))
-            gaps.append(
-                f"{score.competency} — {phrase}: answer did not show enough "
-                f"depth to assess."
-            )
-    gaps = gaps[:4]
-    if not gaps:
-        cited_turns = sorted(
-            turn for values in turn_numbers.values() for turn in values
-        )
-        phrase = _turn_phrase(cited_turns)
-        gaps = [f"No material gaps identified ({phrase})."] if phrase else []
-    if not_assessed:
-        gaps.append(f"Not assessed: {', '.join(not_assessed)}.")
-    if skipped_competencies:
-        gaps.append(f"Skipped: {', '.join(skipped_competencies)}.")
-    if no_usable_answer_competencies:
-        gaps.append(
-            f"No usable answer: {', '.join(no_usable_answer_competencies)}."
-        )
-
-    if ended_early:
-        summary = (
-            f"{ended_early_reason} Only {len(scores)} of {total} competencies "
-            f"were assessed. "
-        )
-    else:
-        summary = (
-            f"The candidate completed the adaptive interview with an overall score "
-            f"of {overall:.1f}/5 across {len(scores)} of {total} competencies. "
-        )
-        if ranked:
-            summary += (
-                f"The strongest assessed area was {ranked[0].competency.lower()} "
-                f"({ranked[0].average:.1f}/5). "
-            )
-        if weakest and weakest is not ranked[0]:
-            summary += (
-                f"The weakest assessed area was {weakest.competency.lower()} "
-                f"({weakest.average:.1f}/5). "
-            )
-    summary += "This is decision support, not an automated hiring decision."
-    return summary, strengths, gaps
-
-
-def _early_end_reason(state: InterviewState) -> str:
-    """Plain-language cause of an early end, naming the actual mechanism."""
-    tail = state.consecutive_no_answers
-    skips = sum(1 for entry in state.history if entry.skipped)
-    if tail:
-        reason = (
-            f"The interview ended early after {len(state.history)} turns: "
-            f"{tail} consecutive replies contained no usable text "
-            f"(empty, punctuation, or keyboard mash)."
-        )
-    else:
-        reason = (
-            f"The interview ended early after {len(state.history)} turns with "
-            f"insufficient evidence."
-        )
-    if skips:
-        verb = "was" if skips == 1 else "were"
-        reason += f" {skips} turn{'' if skips == 1 else 's'} {verb} skipped."
-    return reason
-
-
-def build_report(
-    state: InterviewState,
-    client: LLMClient | None = None,
-    settings: Settings | None = None,
-) -> InterviewReport:
-    """Build the final scored report for a completed interview."""
-    if not state.history:
-        raise ReportError("Cannot build a report before the candidate has answered.")
-    settings = settings or get_settings()
-    scores = aggregate_scores(state)
-    total_competencies = len(state.session.competencies)
-    assessed_names = {score.competency for score in scores}
-    asked_names = state.asked_competencies()
-    skipped_competencies = []
-    no_usable_answer_competencies = []
-    not_assessed = [
-        c.name for c in state.session.competencies if c.name not in asked_names
-    ]
-    for competency in state.session.competencies:
-        if competency.name in assessed_names or competency.name not in asked_names:
-            continue
-        turns = [
-            entry
-            for entry in state.history
-            if entry.competency == competency.name
-        ]
-        if any(entry.skipped for entry in turns):
-            skipped_competencies.append(competency.name)
-        else:
-            no_usable_answer_competencies.append(competency.name)
-
-    if not scores:
-        return InterviewReport(
-            session_id=state.session.session_id,
-            job_title=state.session.job_title,
-            seniority=state.session.seniority,
-            total_turns=state.answers_given,
-            candidate_name=state.session.candidate_name,
-            interview_date=state.session.created_at,
-            competencies=[],
-            overall_score=None,
-            summary="No assessable answers were given.",
-            recommendation="inconclusive",
-            strengths=[],
-            gaps=[],
-            competency_count=total_competencies,
-            assessed_count=0,
-            skipped_competencies=skipped_competencies,
-            no_usable_answer_competencies=no_usable_answer_competencies,
-            not_assessed=not_assessed,
-            ended_early=state.session.status == "ended_early",
-            ended_early_reason=(
-                _early_end_reason(state)
-                if state.session.status == "ended_early"
-                else ""
-            ),
-            evidence=[],
-            model=state.model_used,
-        )
-
-    overall = overall_score(scores)
-    ended_early = state.session.status == "ended_early"
+    total_competencies: int,
+    ended_early: bool,
+) -> tuple[str, bool]:
     assessed_weight = sum(score.weight for score in scores)
     total_weight = sum(competency.weight for competency in state.session.competencies)
     low_coverage = (
@@ -415,46 +186,43 @@ def build_report(
         total_weight=total_weight,
         ended_early=ended_early,
     )
+    return recommendation, low_coverage
 
-    summary = ""
-    strengths: list[str] = []
-    gaps: list[str] = []
-    turn_numbers = _turn_numbers(state)
-    heuristic_strengths: list[str] = []
-    heuristic_gaps: list[str] = []
 
+def build_report(
+    state: InterviewState,
+    client: LLMClient | None = None,
+    settings: Settings | None = None,
+) -> InterviewReport:
+    """Build the final scored report for a completed interview."""
+    if not state.history:
+        raise ReportError("Cannot build a report before the candidate has answered.")
+    settings = settings or get_settings()
+    scores = aggregate_scores(state)
+    total_competencies = len(state.session.competencies)
+    not_assessed, skipped_competencies, no_usable_answer_competencies = (
+        classify_unassessed(state, scores)
+    )
+    if not scores:
+        return build_insufficient_report(
+            state,
+            total_competencies,
+            not_assessed,
+            skipped_competencies,
+            no_usable_answer_competencies,
+        )
+
+    overall = overall_score(scores)
+    ended_early = state.session.status == "ended_early"
+    recommendation, low_coverage = _score_recommendation(
+        state, scores, overall, total_competencies, ended_early
+    )
     # When most of the role was never assessed, a model-written narrative
     # tends to invent engagement that did not happen. Use the honest heuristic.
-    use_llm = not ended_early and not low_coverage
-    if use_llm:
-        try:
-            client = client or LLMClient(settings)
-            prompt = render_report_prompt(
-                job_title=state.session.job_title,
-                seniority=getattr(
-                    state.session.seniority, "value", str(state.session.seniority)
-                ),
-                total_turns=state.answers_given,
-                competency_scores=scores,
-                history=[entry for entry in state.history if is_evidence(entry)],
-            )
-            data = client.json_object(
-                system=prompt,
-                messages=[{"role": "user", "content": "Write the report JSON now."}],
-                max_tokens=900,
-                temperature=0.3,
-            )
-            summary = str(data.get("summary", "")).strip()
-            strengths = [
-                str(x).strip() for x in data.get("strengths", []) if str(x).strip()
-            ][:5]
-            gaps = [
-                str(x).strip() for x in data.get("gaps", []) if str(x).strip()
-            ][:5]
-        except (LLMError, Exception) as exc:  # noqa: BLE001 - never fail the report
-            logger.warning("Report summary generation failed, using heuristic: %s", exc)
-
-    heuristic_summary, heuristic_strengths, heuristic_gaps = _heuristic_summary(
+    model_parts = None
+    if not ended_early and not low_coverage:
+        model_parts = generate_model_summary(state, scores, client, settings)
+    heuristic = heuristic_summary(
         scores,
         overall,
         history=state.history,
@@ -463,27 +231,21 @@ def build_report(
         no_usable_answer_competencies=no_usable_answer_competencies,
         competency_count=total_competencies,
         ended_early=ended_early,
-        ended_early_reason=_early_end_reason(state),
-        turn_numbers=turn_numbers,
+        ended_early_reason=early_end_reason(state),
+        turn_numbers=_turn_numbers(state),
     )
-    if not summary:
-        summary = heuristic_summary
-    # Every strength and gap must cite the turns that support it. If the model
-    # ignored that rule, fall back to the cited heuristic bullets rather than
-    # printing unsupported claims.
-    valid_turns = {entry.turn_number for entry in state.history}
-    if scores and all(score.average <= 2 for score in scores):
-        # Even a weak interview can show one real strength; keep it as limited
-        # evidence rather than hiding it.
-        strengths = heuristic_strengths
-    else:
-        cited_strengths = [
-            item for item in strengths if _cites_turn(item, valid_turns)
-        ]
-        strengths = cited_strengths or heuristic_strengths
-    cited_gaps = [item for item in gaps if _cites_turn(item, valid_turns)]
-    gaps = cited_gaps or heuristic_gaps
-
+    summary, strengths, gaps = merge_summary_bullets(
+        state, scores, model_parts, heuristic
+    )
+    scored_entries = [entry for entry in state.history if is_evidence(entry)]
+    verified_evidence_turns = sum(
+        1 for entry in scored_entries if turn_has_verified_evidence(entry)
+    )
+    notes = (
+        limited_evidence_notes(state.history)
+        if scores and all(score.average <= 2.0 for score in scores)
+        else []
+    )
     return InterviewReport(
         session_id=state.session.session_id,
         job_title=state.session.job_title,
@@ -503,32 +265,31 @@ def build_report(
         no_usable_answer_competencies=no_usable_answer_competencies,
         not_assessed=not_assessed,
         ended_early=ended_early,
-        ended_early_reason=_early_end_reason(state) if ended_early else "",
-        evidence=_evidence(state),
-        model=state.model_used or _model_name(settings),
+        ended_early_reason=early_end_reason(state) if ended_early else "",
+        evidence=build_evidence(state),
+        low_confidence_competencies=[
+            score.competency for score in scores if score.low_confidence
+        ],
+        verified_evidence_turns=verified_evidence_turns,
+        scored_turns=len(scored_entries),
+        notes=notes,
+        critical_weaknesses=critical_weaknesses(scores),
+        model=state.model_used or model_name(settings),
     )
 
 
-def render_report_markdown(report: InterviewReport) -> str:
-    """Human-readable markdown version, used by the CLI and Streamlit."""
-    lines: list[str] = []
-    lines.append(f"## Interview Report — {report.job_title}")
-    lines.append("")
-    lines.append(
-        f"**Session:** {report.session_id}  |  "
-        f"**Seniority:** {getattr(report.seniority, 'value', report.seniority)}  |  "
-        f"**Turns:** {report.total_turns}"
-    )
-    lines.append("")
-    score_text = (
-        f"{report.overall_score:.1f}/5"
-        if report.overall_score is not None
-        else "— (insufficient evidence)"
-    )
-    lines.append(
-        f"**Overall score:** {score_text} — "
-        f"**Recommendation:** {report.recommendation}"
-    )
+def _quote_match_label(score: CompetencyScore) -> str:
+    if score.verified_turns <= 0:
+        return f"No quote match (0/{score.turns})"
+    if score.verified_turns < score.turns:
+        return f"Partial quote match ({score.verified_turns}/{score.turns})"
+    return f"Quote matched ({score.verified_turns}/{score.turns})"
+
+
+_markdown_evidence_label = _quote_match_label
+
+
+def _markdown_coverage(report: InterviewReport) -> list[str]:
     coverage_line = (
         f"**Coverage:** {report.assessed_count} of {report.competency_count} "
         "competencies assessed"
@@ -541,27 +302,124 @@ def render_report_markdown(report: InterviewReport) -> str:
         )
     if report.not_assessed:
         coverage_line += f" — not assessed: {', '.join(report.not_assessed)}"
-    lines.append(coverage_line)
-    lines.append("")
-    lines.append("| Competency | Average | Weight | Turns |")
-    lines.append("|---|---|---|---|")
+    lines = [coverage_line]
+    if report.scored_turns:
+        quote_line = (
+            f"**Quote matching:** {report.verified_evidence_turns} of "
+            f"{report.scored_turns} scored turns have a verbatim quote match"
+        )
+        if report.low_confidence_competencies:
+            quote_line += (
+                " — limited quote support: "
+                + ", ".join(report.low_confidence_competencies)
+            )
+        lines.append(quote_line)
+        lines.append(
+            "Quote matching confirms quoted text appears in the answer; "
+            "it does not prove the score is correct."
+        )
+    return lines
+
+
+def _markdown_competency_table(report: InterviewReport) -> list[str]:
+    lines = [
+        "| Competency | Average | Weight | Turns | Quote match |",
+        "|---|---|---|---|---|",
+    ]
     for score in report.competencies:
         lines.append(
-            f"| {score.competency} | {score.average:.1f} | {score.weight} | {score.turns} |"
+            f"| {score.competency} | {score.average:.1f} | {score.weight} | "
+            f"{score.turns} | {_markdown_evidence_label(score)} |"
         )
     lines.extend(
-        f"| {name} | Skipped | — | — |" for name in report.skipped_competencies
+        f"| {name} | Skipped | — | — | — |"
+        for name in report.skipped_competencies
     )
     lines.extend(
-        f"| {name} | No usable answer | — | — |"
+        f"| {name} | No usable answer | — | — | — |"
         for name in report.no_usable_answer_competencies
     )
     lines.extend(
-        f"| {name} | Not assessed | — | 0 |" for name in report.not_assessed
+        f"| {name} | Not assessed | — | 0 | — |" for name in report.not_assessed
     )
+    return lines
+
+
+def _markdown_anchors(report: InterviewReport) -> list[str]:
+    anchored = [
+        score
+        for score in report.competencies
+        if any(
+            (
+                score.anchors.score_1,
+                score.anchors.score_3,
+                score.anchors.score_5,
+            )
+        )
+    ]
+    if not anchored:
+        return []
+    lines = ["**Scoring anchors**"]
+    for score in anchored:
+        lines.append(
+            f"- {score.competency} — 1: {score.anchors.score_1} | "
+            f"3: {score.anchors.score_3} | 5: {score.anchors.score_5}"
+        )
     lines.append("")
+    return lines
+
+
+def _markdown_evidence(items: list[CompetencyEvidence]) -> list[str]:
+    if not items:
+        return []
+    lines = ["**Evidence**"]
+    for item in items:
+        status = (
+            "verbatim quote matched"
+            if item.evidence_verified
+            else "no verbatim quote match in answer"
+        )
+        lines.append(
+            f"- {item.competency} (turn {item.turn_number}, "
+            f"{item.score}/5, {status}): “{item.quote}”"
+        )
+        if item.rationale:
+            lines.append(f"  Rationale: {item.rationale}")
+    lines.append("")
+    return lines
+
+
+def render_report_markdown(report: InterviewReport) -> str:
+    """Human-readable markdown version, used by the CLI and Streamlit."""
+    lines: list[str] = [
+        f"## Interview Report — {report.job_title}",
+        "",
+        f"**Session:** {report.session_id}  |  "
+        f"**Seniority:** {getattr(report.seniority, 'value', report.seniority)}  |  "
+        f"**Turns:** {report.total_turns}",
+        "",
+    ]
+    score_text = (
+        f"{report.overall_score:.1f}/5"
+        if report.overall_score is not None
+        else "— (insufficient evidence)"
+    )
+    lines.append(
+        f"**Overall score:** {score_text} — "
+        f"**Recommendation:** {report.recommendation}"
+    )
+    lines.extend(_markdown_coverage(report))
+    lines.append("")
+    lines.extend(_markdown_competency_table(report))
+    lines.append("")
+    lines.extend(_markdown_anchors(report))
+    lines.extend(_markdown_evidence(report.evidence))
     lines.append(f"**Summary:** {report.summary}")
     lines.append("")
+    if report.critical_weaknesses:
+        lines.append("**Role-critical competency watchlist (informational)**")
+        lines.extend(f"- {item}" for item in report.critical_weaknesses)
+        lines.append("")
     if report.strengths:
         lines.append("**Strengths**")
         lines.extend(f"- {item}" for item in report.strengths)
@@ -569,4 +427,8 @@ def render_report_markdown(report: InterviewReport) -> str:
     if report.gaps:
         lines.append("**Gaps**")
         lines.extend(f"- {item}" for item in report.gaps)
+        lines.append("")
+    if report.notes:
+        lines.append("**Additional notes**")
+        lines.extend(f"- {item}" for item in report.notes)
     return "\n".join(lines)

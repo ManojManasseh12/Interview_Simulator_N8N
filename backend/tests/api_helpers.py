@@ -36,7 +36,15 @@ class ScriptedInterviewClient:
         if "expert technical recruiter" in system:
             return {
                 "competencies": [
-                    {"name": name, "weight": 3 if index == 0 else 2}
+                    {
+                        "name": name,
+                        "weight": 3 if index == 0 else 2,
+                        "anchors": {
+                            "score_1": f"No relevant {name} evidence or approach.",
+                            "score_3": f"Correct basic {name} with limited depth.",
+                            "score_5": f"Strong {name} with concrete trade-offs.",
+                        },
+                    }
                     for index, name in enumerate(COMPETENCIES)
                 ],
                 "first_question": "How would you design a rate limiter?",
@@ -57,6 +65,8 @@ class ScriptedInterviewClient:
                 "score": 4,
                 "strengths": "Clear, concrete example.",
                 "gaps": "Could go deeper on trade-offs.",
+                "evidence": _latest_answer(system),
+                "rationale": f"Matches the strong {competency} anchor.",
             },
             "decision": "advance",
             "off_topic": False,
@@ -64,6 +74,14 @@ class ScriptedInterviewClient:
             "next_question": f"Can you go deeper on {competency.lower()}?",
             "interview_complete": True,
         }
+
+
+def _latest_answer(system: str) -> str:
+    marker = "CANDIDATE'S LATEST ANSWER:\n\"\"\"\n"
+    if marker not in system:
+        return ""
+    tail = system.split(marker, 1)[1]
+    return tail.split("\n\"\"\"", 1)[0].strip()
 
 
 @dataclass

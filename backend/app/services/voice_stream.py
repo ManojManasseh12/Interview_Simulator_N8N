@@ -366,6 +366,14 @@ def _join(left: str, right: str) -> str:
     return f"{left} {right}"
 
 
+@dataclass
+class _RelayState:
+    """Per-run stop flag and finalize deadline shared by the event handlers."""
+
+    stopping: bool = False
+    deadline: float | None = None
+
+
 class VoiceRelay:
     """Relay client audio to a provider session and events back to the browser.
 
@@ -397,60 +405,23 @@ class VoiceRelay:
         """
         queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
         stop_reading = asyncio.Event()
-
-        async def client_reader() -> None:
-            idle = self.settings.voice_stream_idle_timeout_seconds
-            while not stop_reading.is_set():
-                try:
-                    message = await asyncio.wait_for(receive(), timeout=idle)
-                except asyncio.TimeoutError:
-                    await queue.put(("idle", None))
-                    return
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    await queue.put(("disconnect", None))
-                    return
-                if not isinstance(message, dict):
-                    await queue.put(("disconnect", None))
-                    return
-                if message.get("type") == "websocket.disconnect":
-                    await queue.put(("disconnect", None))
-                    return
-                audio = message.get("bytes")
-                text = message.get("text")
-                if audio is not None:
-                    await queue.put(("audio", audio))
-                elif text is not None:
-                    await queue.put(("text", text))
-
-        async def provider_reader() -> None:
-            try:
-                async for event in self.provider.events():
-                    await queue.put(("provider", event))
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                await queue.put(("provider_failed", None))
-            finally:
-                await queue.put(("provider_closed", None))
-
-        client_task = asyncio.create_task(client_reader())
-        provider_task = asyncio.create_task(provider_reader())
+        client_task = asyncio.create_task(
+            self._read_client(receive, queue, stop_reading)
+        )
+        provider_task = asyncio.create_task(self._read_provider(queue))
         max_bytes = (
             self.settings.voice_stream_sample_rate
             * 2  # PCM16 mono
             * self.settings.voice_stream_max_seconds
         )
-        stopping = False
-        deadline: float | None = None
+        state = _RelayState()
         loop = asyncio.get_running_loop()
 
         try:
             while True:
                 timeout = None
-                if stopping and deadline is not None:
-                    timeout = deadline - loop.time()
+                if state.stopping and state.deadline is not None:
+                    timeout = state.deadline - loop.time()
                     if timeout <= 0:
                         break
                 try:
@@ -459,74 +430,9 @@ class VoiceRelay:
                     )
                 except asyncio.TimeoutError:
                     break
-
-                if kind == "audio":
-                    assert isinstance(payload, bytes)
-                    if len(payload) > self.settings.voice_stream_max_frame_bytes:
-                        await self._emit(
-                            VoiceEvent(
-                                "error",
-                                "That audio frame was too large. Please try again.",
-                            )
-                        )
-                        break
-                    if self.bytes_received + len(payload) > max_bytes:
-                        await self._emit(
-                            VoiceEvent(
-                                "error",
-                                "That's the 2-minute recording limit. Review the "
-                                "transcript, then submit when ready.",
-                            )
-                        )
-                        if not stopping:
-                            stopping = True
-                            deadline = loop.time() + (
-                                self.settings.voice_stream_finalize_timeout_seconds
-                            )
-                            await self._provider_stop()
-                        continue
-                    self.bytes_received += len(payload)
-                    if not stopping:
-                        try:
-                            await self.provider.send_audio(payload)
-                        except Exception:
-                            await self._emit(
-                                VoiceEvent("error", FRIENDLY_STREAM_ERROR)
-                            )
-                            break
-                elif kind == "text":
-                    if not isinstance(payload, str):
-                        continue
-                    command = _parse_command(payload)
-                    if command == "stop":
-                        if not stopping:
-                            stopping = True
-                            deadline = loop.time() + (
-                                self.settings.voice_stream_finalize_timeout_seconds
-                            )
-                            await self._provider_stop()
-                elif kind == "provider":
-                    assert isinstance(payload, VoiceEvent)
-                    await self._emit(payload, sanitize=True)
-                    if payload.type == "done":
-                        self.done_sent = True
-                        break
-                    if payload.type == "error":
-                        break
-                elif kind == "provider_failed":
-                    await self._emit(VoiceEvent("error", FRIENDLY_STREAM_ERROR))
-                    break
-                elif kind in ("disconnect", "idle"):
-                    if kind == "idle" and not stopping:
-                        await self._emit(
-                            VoiceEvent(
-                                "error",
-                                "We stopped listening after a pause. You can type "
-                                "your answer or try again.",
-                            )
-                        )
-                    break
-                elif kind == "provider_closed":
+                if not await self._handle_event(
+                    kind, payload, max_bytes, state, loop
+                ):
                     break
         finally:
             stop_reading.set()
@@ -545,6 +451,142 @@ class VoiceRelay:
                     "Failed to close provider cleanly for session %s",
                     self.session_id,
                 )
+
+    async def _read_client(
+        self,
+        receive: Callable[[], "asyncio.Future"],
+        queue: asyncio.Queue[tuple[str, object]],
+        stop_reading: asyncio.Event,
+    ) -> None:
+        idle = self.settings.voice_stream_idle_timeout_seconds
+        while not stop_reading.is_set():
+            try:
+                message = await asyncio.wait_for(receive(), timeout=idle)
+            except asyncio.TimeoutError:
+                await queue.put(("idle", None))
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await queue.put(("disconnect", None))
+                return
+            if not isinstance(message, dict):
+                await queue.put(("disconnect", None))
+                return
+            if message.get("type") == "websocket.disconnect":
+                await queue.put(("disconnect", None))
+                return
+            audio = message.get("bytes")
+            text = message.get("text")
+            if audio is not None:
+                await queue.put(("audio", audio))
+            elif text is not None:
+                await queue.put(("text", text))
+
+    async def _read_provider(
+        self, queue: asyncio.Queue[tuple[str, object]]
+    ) -> None:
+        try:
+            async for event in self.provider.events():
+                await queue.put(("provider", event))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await queue.put(("provider_failed", None))
+        finally:
+            await queue.put(("provider_closed", None))
+
+    async def _begin_stop(self, state: _RelayState, loop: asyncio.AbstractEventLoop) -> None:
+        state.stopping = True
+        state.deadline = loop.time() + (
+            self.settings.voice_stream_finalize_timeout_seconds
+        )
+        await self._provider_stop()
+
+    async def _handle_audio(
+        self,
+        payload: object,
+        max_bytes: int,
+        state: _RelayState,
+        loop: asyncio.AbstractEventLoop,
+    ) -> bool:
+        assert isinstance(payload, bytes)
+        if len(payload) > self.settings.voice_stream_max_frame_bytes:
+            await self._emit(
+                VoiceEvent(
+                    "error",
+                    "That audio frame was too large. Please try again.",
+                )
+            )
+            return False
+        if self.bytes_received + len(payload) > max_bytes:
+            await self._emit(
+                VoiceEvent(
+                    "error",
+                    "That's the 2-minute recording limit. Review the "
+                    "transcript, then submit when ready.",
+                )
+            )
+            if not state.stopping:
+                await self._begin_stop(state, loop)
+            return True
+        self.bytes_received += len(payload)
+        if not state.stopping:
+            try:
+                await self.provider.send_audio(payload)
+            except Exception:
+                await self._emit(VoiceEvent("error", FRIENDLY_STREAM_ERROR))
+                return False
+        return True
+
+    async def _handle_text(
+        self,
+        payload: object,
+        state: _RelayState,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        if not isinstance(payload, str):
+            return
+        if _parse_command(payload) == "stop" and not state.stopping:
+            await self._begin_stop(state, loop)
+
+    async def _handle_event(
+        self,
+        kind: str,
+        payload: object,
+        max_bytes: int,
+        state: _RelayState,
+        loop: asyncio.AbstractEventLoop,
+    ) -> bool:
+        """Dispatch one queue event; return False to end the relay loop."""
+        if kind == "audio":
+            return await self._handle_audio(payload, max_bytes, state, loop)
+        if kind == "text":
+            await self._handle_text(payload, state, loop)
+            return True
+        if kind == "provider":
+            assert isinstance(payload, VoiceEvent)
+            await self._emit(payload, sanitize=True)
+            if payload.type == "done":
+                self.done_sent = True
+                return False
+            return payload.type != "error"
+        if kind == "provider_failed":
+            await self._emit(VoiceEvent("error", FRIENDLY_STREAM_ERROR))
+            return False
+        if kind in ("disconnect", "idle"):
+            if kind == "idle" and not state.stopping:
+                await self._emit(
+                    VoiceEvent(
+                        "error",
+                        "We stopped listening after a pause. You can type "
+                        "your answer or try again.",
+                    )
+                )
+            return False
+        if kind == "provider_closed":
+            return False
+        return True
 
     async def _provider_stop(self) -> None:
         try:

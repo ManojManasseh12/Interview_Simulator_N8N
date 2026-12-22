@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 from string import Template
 
+from app.ai.anchors import default_anchors, resolve_anchors
 from app.ai.schemas import (
     CandidateProfile,
     CompetencyScore,
+    ScoringAnchors,
     SessionSetup,
     TurnLogEntry,
     turn_result_json_schema,
@@ -53,18 +55,70 @@ def _format_history(history: list[TurnLogEntry]) -> str:
         )
         blocks.append(f"Q: {entry.question}")
         blocks.append(f"A: {entry.answer}")
+        if entry.evidence:
+            status = "" if entry.evidence_verified else " (quote not matched in answer)"
+            blocks.append(f"Evidence{status}: {entry.evidence}")
+        if entry.rationale:
+            blocks.append(f"Score rationale: {entry.rationale}")
         blocks.append(f"Why: {entry.why_note}")
         blocks.append("")
     return "\n".join(blocks).strip()
 
 
+def _format_anchors(anchors: ScoringAnchors) -> str:
+    return (
+        f"1 (weak): {anchors.score_1}\n"
+        f"3 (partial): {anchors.score_3}\n"
+        f"5 (excellent): {anchors.score_5}"
+    )
+
+
+def _format_competencies(session: SessionSetup) -> str:
+    lines: list[str] = []
+    for competency in session.competencies:
+        anchors = resolve_anchors(competency, session.seniority)
+        lines.append(f"- {competency.name} (weight {competency.weight})")
+        lines.append(f"  score 1: {anchors.score_1}")
+        lines.append(f"  score 3: {anchors.score_3}")
+        lines.append(f"  score 5: {anchors.score_5}")
+    return "\n".join(lines)
+
+
+def _format_current_anchors(session: SessionSetup, current_competency: str) -> str:
+    match = next(
+        (c for c in session.competencies if c.name == current_competency),
+        None,
+    )
+    if match is not None:
+        anchors = resolve_anchors(match, session.seniority)
+    else:
+        anchors = default_anchors(
+            current_competency or "this competency", session.seniority
+        )
+    return _format_anchors(anchors)
+
+
 def _format_competency_scores(scores: list[CompetencyScore]) -> str:
     if not scores:
         return "(none)"
-    return "\n".join(
-        f"- {s.competency}: avg {s.average:.2f} | weight {s.weight} | {s.turns} turn(s)"
-        for s in scores
-    )
+    lines: list[str] = []
+    for s in scores:
+        line = (
+            f"- {s.competency}: avg {s.average:.2f} | weight {s.weight} | "
+            f"{s.turns} turn(s) | {s.verified_turns}/{s.turns} verbatim "
+            "quote match(es)"
+        )
+        if s.low_confidence:
+            line += " | limited quote support"
+        else:
+            line += " | all quotes matched"
+        lines.append(line)
+        if any((s.anchors.score_1, s.anchors.score_3, s.anchors.score_5)):
+            lines.append(
+                f"  anchors — 1: {s.anchors.score_1} | 3: {s.anchors.score_3} | "
+                f"5: {s.anchors.score_5}"
+            )
+    return "\n".join(lines)
 
 
 def _format_candidate_profile(profile: CandidateProfile | None) -> str:
@@ -122,12 +176,14 @@ def render_turn_prompt(
     max_turns: int,
 ) -> str:
     """Prompt for Workflow B: evaluate one answer and produce the next turn."""
-    competencies = "; ".join(f"{c.name} (weight {c.weight})" for c in session.competencies)
     seniority = getattr(session.seniority, "value", str(session.seniority))
     return load_prompt("interviewer_prompt.txt").safe_substitute(
         JOB_TITLE=session.job_title,
         SENIORITY=seniority,
-        COMPETENCIES=competencies,
+        COMPETENCIES=_format_competencies(session),
+        CURRENT_ANCHORS=_format_current_anchors(
+            session, current_competency
+        ),
         TURN_NUMBER=turn_number,
         MIN_TURNS=min_turns,
         MAX_TURNS=max_turns,
