@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   barClass,
   candidateLabel,
+  evidenceClass,
+  evidenceLabel,
   formatScore,
+  hasScoringAnchors,
+  quoteMatchLabel,
   recommendationClass,
   recommendationLabel,
   scoreBand,
@@ -69,5 +73,38 @@ describe("labels", () => {
     );
     expect(candidateLabel("  ", "ada@example.com")).toBe("ada@example.com");
     expect(candidateLabel()).toBe("Not invited");
+  });
+});
+
+describe("evidence and anchors", () => {
+  it("detects scoring anchors only when at least one anchor has text", () => {
+    expect(hasScoringAnchors(null)).toBe(false);
+    expect(hasScoringAnchors({})).toBe(false);
+    expect(
+      hasScoringAnchors({ score_1: " ", score_3: "", score_5: "" }),
+    ).toBe(false);
+    expect(
+      hasScoringAnchors({
+        score_1: "No API contract.",
+        score_3: "Basic API design.",
+        score_5: "Strong API design.",
+      }),
+    ).toBe(true);
+    expect(hasScoringAnchors({ score_5: "Strong API design." })).toBe(true);
+  });
+
+  it("labels and colours matched versus unmatched quotes", () => {
+    expect(evidenceLabel(true)).toBe("Verbatim quote matched");
+    expect(evidenceLabel(false)).toBe("No verbatim quote match");
+    expect(evidenceLabel(undefined)).toBe("No verbatim quote match");
+    expect(evidenceClass(true)).toContain("emerald");
+    expect(evidenceClass(false)).toContain("amber");
+  });
+
+  it("reports partial and complete competency quote-match counts", () => {
+    expect(quoteMatchLabel(0, 0)).toBe("No scored turns");
+    expect(quoteMatchLabel(0, 2)).toBe("No quote match (0/2)");
+    expect(quoteMatchLabel(1, 2)).toBe("Partial quote match (1/2)");
+    expect(quoteMatchLabel(2, 2)).toBe("Quote matched (2/2)");
   });
 });

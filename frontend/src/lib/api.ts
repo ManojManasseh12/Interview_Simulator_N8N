@@ -160,9 +160,16 @@ export function voiceSocketUrl(): string {
   return `${websocketBase}/ws/voice`;
 }
 
+export interface ScoringAnchors {
+  score_1: string;
+  score_3: string;
+  score_5: string;
+}
+
 export interface Competency {
   name: string;
   weight: number;
+  anchors?: ScoringAnchors;
 }
 
 export interface SessionSetup {
@@ -193,6 +200,10 @@ export interface TurnLog {
   why_note?: string;
   strengths?: string;
   gaps?: string;
+  evidence?: string;
+  rationale?: string;
+  evidence_verified?: boolean;
+  low_confidence?: boolean;
 }
 
 export function isEvidence(turn: Pick<TurnLog, "skipped" | "no_answer">): boolean {
@@ -212,6 +223,9 @@ export interface CompetencyScore {
   average: number;
   turns: number;
   weight: number;
+  anchors?: ScoringAnchors;
+  verified_turns?: number;
+  low_confidence?: boolean;
 }
 
 export interface CompetencyEvidence {
@@ -219,6 +233,9 @@ export interface CompetencyEvidence {
   turn_number: number;
   score: number;
   quote: string;
+  rationale?: string;
+  evidence_verified?: boolean;
+  low_confidence?: boolean;
 }
 
 export type Recommendation =
@@ -249,6 +266,11 @@ export interface InterviewReport {
   ended_early: boolean;
   ended_early_reason?: string;
   evidence: CompetencyEvidence[];
+  low_confidence_competencies?: string[];
+  verified_evidence_turns?: number;
+  scored_turns?: number;
+  notes?: string[];
+  critical_weaknesses?: string[];
   model: string;
 }
 

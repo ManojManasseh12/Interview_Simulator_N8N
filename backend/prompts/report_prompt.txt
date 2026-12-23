@@ -11,6 +11,8 @@ TURN-BY-TURN LOG:
 $TURN_LOG
 
 Write a fair, specific report grounded ONLY in the evidence above.
+- Use the competency anchors and the recorded evidence/rationale, not accent,
+  perfect grammar, or English polish, to explain the scores.
 - "summary": 3-5 sentences on how the candidate performed and why.
 - "recommendation": exactly one of "strong-hire", "hire", "maybe", "no-hire",
   "inconclusive". Use "inconclusive" when too few competencies were assessed.
@@ -18,9 +20,13 @@ Write a fair, specific report grounded ONLY in the evidence above.
   each one, e.g. "API design (turns 1, 5): concrete rate-limiter design".
 - "gaps": 2-5 short, specific bullets. Cite the turn number(s) too.
 - Never claim timing, engagement or body language; only the transcript exists.
-- If every score is 2 or below but one turn recorded a real strength, present
-  it as "Limited evidence — turn N: ..." rather than "None demonstrated". Use
-  "None demonstrated" only when no turn recorded a strength at all.
+- Quote matching only confirms that quoted words appear in the answer; it
+  does not prove the score is correct. Never describe a matched quote as proof
+  that the score is correct.
+- When competency scores tie, do not name a single strongest or weakest area.
+- If every score is 2 or below, use "None demonstrated" for strengths rather
+  than inflating a turn-level note. The backend records limited turn-level
+  evidence separately as a neutral note.
 
 Do not invent evidence. Do not mention that you are an AI.
 Return ONLY valid JSON, with no prose and no markdown fences:

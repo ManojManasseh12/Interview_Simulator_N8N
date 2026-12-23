@@ -24,6 +24,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from app.ai.evidence import evidence_status
 from app.ai.rules import (
     apply_rules,
     fallback_question,
@@ -284,6 +285,9 @@ def ask_node(payload: InterviewGraphState, *, write_question=None) -> dict[str, 
 def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
     state = _interview_state(payload)
     result = TurnResult.model_validate(payload["result"])
+    evidence_verified, low_confidence = evidence_status(
+        result.evaluation.evidence, payload["answer"]
+    )
 
     entry = TurnLogEntry(
         turn_number=state.turn_number,
@@ -298,6 +302,10 @@ def commit_node(payload: InterviewGraphState) -> dict[str, Any]:
         why_note=result.why_note,
         strengths=result.evaluation.strengths,
         gaps=result.evaluation.gaps,
+        evidence=result.evaluation.evidence,
+        rationale=result.evaluation.rationale,
+        evidence_verified=evidence_verified,
+        low_confidence=low_confidence,
     )
     state.history.append(entry)
     state.completed = result.interview_complete

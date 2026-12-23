@@ -17,10 +17,16 @@ from tests.conftest import make_entry
 
 
 def _turn(*, competency="API design", score=2, decision="probe", off_topic=False,
-          complete=False, next_question="Next question?", why="Because.") -> TurnResult:
+          complete=False, next_question="Next question?", why="Because.",
+          evidence="", rationale="") -> TurnResult:
     return TurnResult.model_validate(
         {
-            "evaluation": {"competency": competency, "score": score},
+            "evaluation": {
+                "competency": competency,
+                "score": score,
+                "evidence": evidence,
+                "rationale": rationale,
+            },
             "decision": decision,
             "off_topic": off_topic,
             "why_note": why,
@@ -36,6 +42,30 @@ def test_off_topic_forces_redirect_and_score_one(state, settings):
     )
     assert outcome.result.decision == Decision.redirect
     assert outcome.result.evaluation.score == 1
+
+
+def test_missing_or_invented_evidence_records_an_unmatched_quote_note(
+    state, settings
+):
+    state.current_competency = "API design"
+    outcome = apply_rules(
+        _turn(score=3, decision="probe", evidence="invented quote"),
+        state,
+        settings,
+        answer="I would use a token bucket in Redis.",
+    )
+    assert any("quote match unconfirmed" in note for note in outcome.notes)
+
+
+def test_verbatim_evidence_does_not_add_an_unmatched_quote_note(state, settings):
+    state.current_competency = "API design"
+    outcome = apply_rules(
+        _turn(score=3, decision="probe", evidence="token bucket"),
+        state,
+        settings,
+        answer="I would use a token bucket in Redis.",
+    )
+    assert not any("quote match unconfirmed" in note for note in outcome.notes)
 
 
 def test_probe_cap_forces_advance_when_untouched_remain(state, settings):

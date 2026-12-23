@@ -5,6 +5,8 @@
  * downloaded report can never disagree.
  */
 
+import type { ScoringAnchors } from "@/lib/api";
+
 const RECOMMENDATION_LABELS: Record<string, string> = {
   "strong-hire": "Strong hire",
   hire: "Hire",
@@ -87,4 +89,37 @@ export function candidateLabel(
   if (trimmed) return trimmed;
   const address = (email ?? "").trim();
   return address || "Not invited";
+}
+
+export function hasScoringAnchors(
+  anchors?: Partial<ScoringAnchors> | null,
+): anchors is ScoringAnchors {
+  return Boolean(
+    anchors &&
+      ((anchors.score_1 ?? "").trim() ||
+        (anchors.score_3 ?? "").trim() ||
+        (anchors.score_5 ?? "").trim()),
+  );
+}
+
+export function evidenceLabel(verified?: boolean | null): string {
+  return verified ? "Verbatim quote matched" : "No verbatim quote match";
+}
+
+export function quoteMatchLabel(
+  verifiedTurns?: number | null,
+  turns?: number | null,
+): string {
+  const verified = verifiedTurns ?? 0;
+  const total = turns ?? 0;
+  if (total <= 0) return "No scored turns";
+  if (verified <= 0) return `No quote match (0/${total})`;
+  if (verified < total) return `Partial quote match (${verified}/${total})`;
+  return `Quote matched (${verified}/${total})`;
+}
+
+export function evidenceClass(verified?: boolean | null): string {
+  return verified
+    ? "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-950/40 dark:text-emerald-300"
+    : "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/10 dark:bg-amber-950/40 dark:text-amber-300";
 }

@@ -19,6 +19,14 @@ RULES
 - Return between 4 and 6 competencies. Each name is a short noun phrase (2-5 words),
   e.g. "API design", "System design", "Debugging", "Communication".
 - Assign each competency a weight from 1 (nice to have) to 5 (critical).
+- For EACH competency, write concrete scoring anchors for scores 1, 3 and 5
+  ("score_1", "score_3", "score_5"). Each anchor must be one or two sentences
+  describing observable job-related behaviour for THIS role and THIS seniority,
+  grounded in the job description. Make the anchors specific to that competency
+  (e.g. API design anchors should mention contracts, trade-offs or failure modes,
+  not generic "good answer" wording).
+- Do not reward accent, perfect grammar, or English fluency. Anchors must judge
+  the job-related substance and clarity of the answer, not language polish.
 - Write exactly one open-ended opening question about the first competency in
   your returned list. Keep it under 40 words, ask one thing, and make it
   answerable in 2-5 minutes so the candidate can demonstrate real experience.
@@ -30,7 +38,15 @@ RULES
 
 {
   "competencies": [
-    {"name": "API design", "weight": 3}
+    {
+      "name": "API design",
+      "weight": 3,
+      "anchors": {
+        "score_1": "No relevant API design approach or a materially incorrect contract.",
+        "score_3": "Correct basic API design with limited discussion of trade-offs or failure handling.",
+        "score_5": "Strong API design with clear contracts, concrete examples, failure handling and trade-offs."
+      }
+    }
   ],
   "first_question": "..."
 }

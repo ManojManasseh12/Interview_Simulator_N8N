@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
+from app.ai.anchors import with_resolved_anchors
 from app.ai.graph import (
     build_checkpointer,
     build_interview_graph,
@@ -280,7 +281,7 @@ class InterviewEngine:
         except LLMError as exc:
             raise InterviewError(f"Could not create interview session: {exc}") from exc
 
-        competencies = self._parse_competencies(data.get("competencies"))
+        competencies = self._parse_competencies(data.get("competencies"), seniority)
         first_question = str(
             data.get("first_question") or "Tell me about your experience relevant to this role."
         ).strip()
@@ -421,7 +422,9 @@ class InterviewEngine:
             return ""
 
     @staticmethod
-    def _parse_competencies(raw: object) -> list[Competency]:
+    def _parse_competencies(
+        raw: object, seniority: str | Seniority = Seniority.mid
+    ) -> list[Competency]:
         competencies: list[Competency] = []
         if isinstance(raw, list):
             for item in raw[:6]:
@@ -443,7 +446,7 @@ class InterviewEngine:
             index += 1
             if index > 10:  # defensive: never loop forever
                 break
-        return competencies
+        return [with_resolved_anchors(c, seniority) for c in competencies]
 
     @staticmethod
     def _new_session_id() -> str:
